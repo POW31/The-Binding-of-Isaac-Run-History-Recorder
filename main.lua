@@ -4,12 +4,76 @@
 -- under mods/RunArchive/records/ (only when io is available).
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "0.4.1"
+local MOD_VERSION = "0.4.2"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
 -- ==================== Config ====================
-local RECORD_DIR = "mods/RunArchive/records/"
+local function hasIo()
+	return type(io) == "table" and io.open ~= nil
+end
+
+-- 自己的目录不写死：创意工坊安装时文件夹叫 <directory>_<id>（如 runarchive_123456），
+-- 手动安装时叫 RunArchive。三个来源依次试：
+--   1) debug.getinfo 里本文件的真实路径（最准，但 debug 库不一定有）
+--   2) 扫 mods 目录，找名字带 runarchive 且含 records/viewer.html 的文件夹
+--   3) 写死的两个常见目录名
+local CHUNK_SOURCE = nil
+if type(debug) == "table" and debug.getinfo then
+	local okInfo, info = pcall(debug.getinfo, 1, "S")
+	if okInfo and info then
+		CHUNK_SOURCE = info.source
+	end
+end
+
+local function resolveRecordDir()
+	if not hasIo() then
+		return nil
+	end
+	local function ok(dir)
+		local f = io.open(dir .. "viewer.html", "r")
+		if f then
+			f:close()
+			return true
+		end
+		return false
+	end
+	local cands = {}
+
+	-- 1) 脚本自身路径
+	if type(CHUNK_SOURCE) == "string" and CHUNK_SOURCE ~= "" then
+		local src = CHUNK_SOURCE:gsub("^@", ""):gsub("\\", "/")
+		local dir = src:match("^(.*)/[^/]+$")
+		if dir and dir:lower():find("mods", 1, true) then
+			cands[#cands + 1] = dir .. "/records/"
+		end
+	end
+
+	-- 2) 列 mods 目录
+	local okPipe, pipe = pcall(io.popen, 'dir /b /ad "mods" 2>nul')
+	if okPipe and pipe then
+		for line in pipe:lines() do
+			line = tostring(line):gsub("^%s+", ""):gsub("%s+$", "")
+			if line ~= "" and line:lower():find("runarchive", 1, true) then
+				cands[#cands + 1] = "mods/" .. line .. "/records/"
+			end
+		end
+		pipe:close()
+	end
+
+	-- 3) 兜底
+	cands[#cands + 1] = "mods/RunArchive/records/"
+	cands[#cands + 1] = "mods/runarchive/records/"
+	for _, dir in ipairs(cands) do
+		if ok(dir) then
+			return dir
+		end
+	end
+	return nil
+end
+
+local RECORD_DIR = resolveRecordDir() or "mods/RunArchive/records/"
+
 local state = {
 	enabled = true,      -- 新装默认开启；MCM 里可关
 	streak = 0,
@@ -20,10 +84,6 @@ local MCM_KEY = "RecordRuns"
 
 local DEFAULT_LIMIT = 2000    -- runs kept in the save; adjustable in MCM ("保留局数")
 local CONFIG_FILE = RECORD_DIR .. "config.txt"
-
-local function hasIo()
-	return type(io) == "table" and io.open ~= nil
-end
 
 -- 不装 Mod Config Menu 也能改设置：records/config.txt（改完重启游戏生效）
 -- enabled=1/0  retain=50..10000
@@ -2501,7 +2561,8 @@ end
 local function recordsAbsDir()
 	local dir = gameDir()
 	if dir then
-		return dir .. "\\mods\\RunArchive\\records"
+		local rel = RECORD_DIR:gsub("/", "\\"):gsub("\\$", "")
+		return dir .. "\\" .. rel
 	end
 	return nil
 end
