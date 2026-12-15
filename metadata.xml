@@ -2,7 +2,7 @@
 	<name>对局档案</name>
 	<directory>runarchive</directory>
 	<description>对局档案 —— 记录每一局的角色、面板、道具与连胜。</description>
-	<version>0.4.7</version>
+	<version>0.4.8</version>
 	<visibility/>
 </metadata>
 

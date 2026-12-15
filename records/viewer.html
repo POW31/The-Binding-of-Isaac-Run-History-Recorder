@@ -519,6 +519,21 @@
 		for (var i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
 		return (h % 1000) < 10;
 	}
+	// 跨局：本局 + 之前 N-1 局是不是同一个角色（records 顺序是新→旧）
+	function sameCharRun(r, n) {
+		var list = (window.RECORDS || []);
+		var idx = -1;
+		for (var i = 0; i < list.length; i++) {
+			if (list[i].time === r.time) { idx = i; break; }
+		}
+		if (idx < 0) return false;
+		for (var k = 0; k < n; k++) {
+			var j = idx + k;
+			if (j >= list.length) return false;
+			if (Number(list[j].charId) !== Number(r.charId)) return false;
+		}
+		return true;
+	}
 	function hasTrinket(r, id) {
 		return (r.trinkets || []).some(function (t) { return Number(t.id) === Number(id); });
 	}
@@ -606,11 +621,11 @@
 		{ r: "epic", name: "左右手自由搏击", desc: "获得「鲁多维科科技」", detail: "这是以撒首次面对两处战场",
 		  test: function (r) { return hasItem(r, 329); } },
 
-		{ r: "epic", name: "夜猫子", desc: "在凌晨 0:00–4:59 开始一局", detail: "早睡早起身体好",
+		{ r: "epic", name: "夜猫子", desc: "在 23:00–5:59 之间开始一局", detail: "早睡早起身体好（这是作者的提示）",
 		  test: function (r) {
 		    var m = /-(\d{2}):/.exec(r.time || "");
 		    var h = m ? Number(m[1]) : -1;
-		    return h >= 0 && h < 5;
+		    return h < 0 ? false : (h >= 23 || h < 6);
 		  } },
 
 		// ---------- 传奇 ----------
@@ -700,10 +715,8 @@
 
 		{ r: "legend", name: "三连", desc: "连胜 ≥ 3 场", detail: "手感来了，挡不住",
 		  test: function (r) { return Number(r.streak) >= 3; } },
-		{ r: "legend", name: "五连", desc: "连胜 ≥ 5 场", detail: "五连绝世！",
-		  test: function (r) { return Number(r.streak) >= 5; } },
-		{ r: "legend", name: "套装大师", desc: "一局内获得 ≥ 3 种套装", detail: "三套齐发，变身大师",
-		  test: function (r) { return (r.forms || []).length >= 3; } },
+		{ r: "legend", name: "营养不均衡！", desc: "连续 3 局使用同一个角色", detail: "快使用随机人物开一局吧！",
+		  test: function (r) { return sameCharRun(r, 3); } },
 
 		// ---------- 神话 ----------
 		{ r: "myth", name: "地下室保安", desc: "一局游戏时长 ≥ 45 分钟", detail: "你触及到了那个领域，对吗？",
@@ -745,13 +758,15 @@
 		  test: function (r) { return luckyOnePercent(r); } },
 		{ r: "myth", name: "十连", desc: "连胜 ≥ 10 场", detail: "十全十美，恐怖如斯",
 		  test: function (r) { return Number(r.streak) >= 10; } },
-		{ r: "myth", name: "数值怪", desc: "伤害 ≥ 30", detail: "这面板，怪看了都害怕",
+		{ r: "myth", name: "极致的力量", desc: "伤害 ≥ 30", detail: "怪物：再无话说，请速速动手",
 		  test: function (r) { return num(r, "damage") >= 30; } },
-		{ r: "myth", name: "全属性王者", desc: "伤害≥10、射速≥3.5、移速≥1.4、射程≥8、幸运≥2", detail: "六边形战士",
+		{ r: "myth", name: "六边形战士", desc: "伤害≥10、射速≥3.5、移速≥1.4、射程≥8、幸运≥2", detail: "没有短板的你，再弱小，也是假的",
 		  test: function (r) {
 		    return num(r, "damage") >= 10 && num(r, "tears") >= 3.5 && num(r, "speed") >= 1.4
 		      && num(r, "range") >= 8 && num(r, "luck") >= 2;
 		  } },
+		{ r: "myth", name: "哪一个才是真正的我", desc: "一局内获得 ≥ 3 种套装", detail: "我可以有多幅面孔，你想见哪一个？",
+		  test: function (r) { return (r.forms || []).length >= 3; } },
 		{ r: "legend", name: "自爆博士，对吗", desc: "获得「胎儿博士」", detail: "希望你不会被自己干掉",
 		  test: function (r) { return hasItem(r, 52); } },
 	];
