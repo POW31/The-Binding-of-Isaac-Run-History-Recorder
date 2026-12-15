@@ -606,6 +606,13 @@
 		{ r: "epic", name: "左右手自由搏击", desc: "获得「鲁多维科科技」", detail: "这是以撒首次面对两处战场",
 		  test: function (r) { return hasItem(r, 329); } },
 
+		{ r: "epic", name: "夜猫子", desc: "在凌晨 0:00–4:59 开始一局", detail: "早睡早起身体好",
+		  test: function (r) {
+		    var m = /-(\d{2}):/.exec(r.time || "");
+		    var h = m ? Number(m[1]) : -1;
+		    return h >= 0 && h < 5;
+		  } },
+
 		// ---------- 传奇 ----------
 		{ r: "legend", name: "制导导弹", desc: "持有「史诗胎儿博士」", detail: "艺术就是......",
 		  test: function (r) { return hasItem(r, 168); } },
@@ -691,6 +698,13 @@
 		{ r: "legend", name: "我的专属僚机", desc: "拥有「作孽双子」或「淫魔」", detail: "你知道的，我一直是恶魔房的忠实信徒",
 		  test: function (r) { return hasItem(r, 698) || hasItem(r, 360); } },
 
+		{ r: "legend", name: "三连", desc: "连胜 ≥ 3 场", detail: "手感来了，挡不住",
+		  test: function (r) { return Number(r.streak) >= 3; } },
+		{ r: "legend", name: "五连", desc: "连胜 ≥ 5 场", detail: "五连绝世！",
+		  test: function (r) { return Number(r.streak) >= 5; } },
+		{ r: "legend", name: "套装大师", desc: "一局内获得 ≥ 3 种套装", detail: "三套齐发，变身大师",
+		  test: function (r) { return (r.forms || []).length >= 3; } },
+
 		// ---------- 神话 ----------
 		{ r: "myth", name: "地下室保安", desc: "一局游戏时长 ≥ 45 分钟", detail: "你触及到了那个领域，对吗？",
 		  test: function (r) { return Number(r.duration) >= 2700; } },
@@ -729,6 +743,15 @@
 		  test: function (r) { return hasItem(r, 656); } },
 		{ r: "myth", name: "中大奖了！！！", desc: "每局固定 1% 概率", detail: "多玩是对的，献给欧皇的你",
 		  test: function (r) { return luckyOnePercent(r); } },
+		{ r: "myth", name: "十连", desc: "连胜 ≥ 10 场", detail: "十全十美，恐怖如斯",
+		  test: function (r) { return Number(r.streak) >= 10; } },
+		{ r: "myth", name: "数值怪", desc: "伤害 ≥ 30", detail: "这面板，怪看了都害怕",
+		  test: function (r) { return num(r, "damage") >= 30; } },
+		{ r: "myth", name: "全属性王者", desc: "伤害≥10、射速≥3.5、移速≥1.4、射程≥8、幸运≥2", detail: "六边形战士",
+		  test: function (r) {
+		    return num(r, "damage") >= 10 && num(r, "tears") >= 3.5 && num(r, "speed") >= 1.4
+		      && num(r, "range") >= 8 && num(r, "luck") >= 2;
+		  } },
 		{ r: "legend", name: "自爆博士，对吗", desc: "获得「胎儿博士」", detail: "希望你不会被自己干掉",
 		  test: function (r) { return hasItem(r, 52); } },
 	];
