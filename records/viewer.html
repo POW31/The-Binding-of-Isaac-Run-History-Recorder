@@ -135,7 +135,7 @@
 	.ach.locked { opacity: .38; filter: grayscale(1); }
 
 	/* 斜向扫光（史诗 / 传奇 / 神话 共用） */
-	.ach.epic::after {
+	.ach.epic::after, .ach.ur::after {
 		content: ""; position: absolute; inset: -40%;
 		background: linear-gradient(var(--sw-angle, 115deg), transparent 46%,
 			rgba(255,255,255,var(--sw-alpha,.30)) 50%, transparent 54%);
@@ -158,7 +158,7 @@
 
 
 	/* 传奇：金色旋转描边 + 星点 */
-	.ach.legend {
+	.ach.legend, .ach.ur {
 		border: 2px solid transparent;
 		/* 金色描边在边框层流动，本体保持深色 */
 		background:
@@ -168,14 +168,14 @@
 		box-shadow: inset 0 0 18px rgba(245,197,66,.10), 0 0 16px rgba(245,197,66,.28);
 		animation: legend-flow 6s linear infinite;
 	}
-	.ach.legend .an {
+	.ach.legend .an, .ach.ur .an {
 		background: linear-gradient(90deg, #f7d774, #fff6cf, #f5c542, #fff6cf, #f7d774);
 		background-size: 260% 100%;
 		-webkit-background-clip: text; background-clip: text; color: transparent;
 		animation: legend-text 5.2s linear infinite;
 	}
-	.ach.legend .ar { color: #f5c542; }
-	.ach.legend::after { animation-duration: 6s; opacity: .55; }
+	.ach.legend .ar, .ach.ur .ar { color: #f5c542; }
+	.ach.legend::after, .ach.ur::after { animation-duration: 6s; opacity: .55; }
 	@keyframes legend-flow { to { background-position: 0 0, 320% 0; } }
 	@keyframes legend-text { to { background-position: 260% 0; } }
 
@@ -462,6 +462,7 @@
 			time: r.time, date: r.date, day: r.day,
 			charId: r.charId, startChar: r.startChar, char: r.char,
 			mode: r.mode, stage: r.stage, result: r.result, streak: r.streak,
+			seed: r.seed, seedStr: r.seedStr || "",
 			duration: r.duration, active: r.active, baby: r.baby, heartsTotal: r.heartsTotal,
 			killer: r.killer,
 			route: asArr(r.route).map(fixFloor), forms: asArr(r.forms), shields: asArr(r.shields),
@@ -509,6 +510,14 @@
 	}
 	function q4Count(r) {
 		return (r.items || []).filter(function (i) { return Number(i.quality) === 4; }).length;
+	}
+	// 每局固定 1% 概率的成就：用「时间+种子」哈希出确定性结果，
+	// 同一局刷新多少次都一样，不同局互相独立
+	function luckyOnePercent(r) {
+		var key = String(r.time || "") + "|" + String(r.seed == null ? "" : r.seed);
+		var h = 2166136261;
+		for (var i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+		return (h % 1000) < 10;
 	}
 	function hasTrinket(r, id) {
 		return (r.trinkets || []).some(function (t) { return Number(t.id) === Number(id); });
@@ -563,8 +572,8 @@
 		  test: function (r) { return r.startChar != null && Number(r.startChar) !== Number(r.charId); } },
 		{ r: "epic", name: "小确幸", desc: "幸运 ≥ 3", detail: "一点好运气，一局好心情",
 		  test: function (r) { return num(r, "luck") >= 3; } },
-		{ r: "epic", name: "泪腺发达", desc: "射速 ≥ 3.5", detail: "会哭的孩子有力气",
-		  test: function (r) { return num(r, "tears") >= 3.5; } },
+		{ r: "epic", name: "泪腺发达", desc: "射速 ≥ 4", detail: "会哭的孩子有力气",
+		  test: function (r) { return num(r, "tears") >= 4; } },
 		{ r: "epic", name: "远程打击", desc: "射程 ≥ 10", detail: "让子弹再飞一会",
 		  test: function (r) { return num(r, "range") >= 10; } },
 		{ r: "epic", name: "高速弹", desc: "弹速 ≥ 1.5", detail: "子弹顷刻即至",
@@ -587,6 +596,15 @@
 		  test: function (r) { return hasItem(r, 299); } },
 		{ r: "epic", name: "这才是主线", desc: "到达过下水道层或污水井层", detail: "多下水磨砺是对的",
 		  test: function (r) { return (r.route || []).some(function (x) { return x.indexOf("下水道") === 0 || x.indexOf("污水井") === 0; }); } },
+
+		{ r: "epic", name: "飞蛾扑火", desc: "获得「神风！」", detail: "妈妈，我将变成萤火虫",
+		  test: function (r) { return hasItem(r, 40); } },
+		{ r: "epic", name: "这才是肉鸽...对吧？", desc: "获得「编号丢失」", detail: "到底是谁喜欢这种东西啊？（恼）",
+		  test: function (r) { return hasItem(r, 258); } },
+		{ r: "epic", name: "游戏结束", desc: "获得「四面骰」", detail: "毒种破解者！",
+		  test: function (r) { return hasItem(r, 284); } },
+		{ r: "epic", name: "左右手自由搏击", desc: "获得「鲁多维科科技」", detail: "这是以撒首次面对两处战场",
+		  test: function (r) { return hasItem(r, 329); } },
 
 		// ---------- 传奇 ----------
 		{ r: "legend", name: "制导导弹", desc: "持有「史诗胎儿博士」", detail: "艺术就是......",
@@ -660,6 +678,19 @@
 		{ r: "legend", name: "回归基本功", desc: "在没有 4 级道具的条件下获得胜利", detail: "关需慢慢闯，心急则饿啊",
 		  test: function (r) { return r.result === "胜利" && q4Count(r) === 0; } },
 
+		{ r: "legend", name: "开刷！", desc: "拥有「旧绷带」，且获得过「挎包」「小猪存钱罐」「被吞下的硬币」之一", detail: "让你玩到破解版了",
+		  test: function (r) { return hasItem(r, 219) && (hasItem(r, 204) || hasItem(r, 227) || hasTrinket(r, 1)); } },
+		{ r: "legend", name: "扭转乾坤！", desc: "获得「混沌」", detail: "让一切开始变得有趣起来吧！",
+		  test: function (r) { return hasItem(r, 402); } },
+		{ r: "legend", name: "祂的信物", desc: "获得「圣餐」或「山羊头」", detail: "向祂献上你的忠诚（？）",
+		  test: function (r) { return hasItem(r, 499) || hasItem(r, 215); } },
+		{ r: "legend", name: "人生重开", desc: "获得「创世记」", detail: "人生重开模拟器",
+		  test: function (r) { return hasItem(r, 622); } },
+		{ r: "legend", name: "八仙过海", desc: "获得「长子名分」", detail: "自身的定制成长，高端人士必备",
+		  test: function (r) { return hasItem(r, 619); } },
+		{ r: "legend", name: "我的专属僚机", desc: "拥有「作孽双子」或「淫魔」", detail: "你知道的，我一直是恶魔房的忠实信徒",
+		  test: function (r) { return hasItem(r, 698) || hasItem(r, 360); } },
+
 		// ---------- 神话 ----------
 		{ r: "myth", name: "地下室保安", desc: "一局游戏时长 ≥ 45 分钟", detail: "你触及到了那个领域，对吗？",
 		  test: function (r) { return Number(r.duration) >= 2700; } },
@@ -683,14 +714,28 @@
 		  test: function (r) { return num(r, "luck") >= 10; } },
 		{ r: "myth", name: "以撒领域大神！", desc: "胜利且结算时持有饰品「满分考卷」，角色不是游魂或堕化游魂", detail: "？！强强！？也许你真的能实现好结局",
 		  test: function (r) {
-			return r.result === "胜利" && hasTrinket(r, 145) && Number(r.charId) !== 10 && Number(r.charId) !== 31; } },
+			// 必须是「结算时」还在身上的：有新版的 finalTrinkets 就只看它，老记录退回全量饰品
+			var held = (r.finalTrinkets && r.finalTrinkets.length) ? r.finalTrinkets.indexOf(145) >= 0 : hasTrinket(r, 145);
+			return r.result === "胜利" && held && Number(r.charId) !== 10 && Number(r.charId) !== 31; } },
 		{ r: "myth", name: "稀世珍宝！", desc: "获得至少 3 个 4 级道具", detail: "我随便掏出几件都能称霸地下室！",
 		  test: function (r) { return q4Count(r) >= 3; } },
 		{ r: "myth", name: "哇，真的是你呀", desc: "获得「狸猫树叶」且至少一个 Boss 击败时长 > 2 分钟", detail: "天哪，5 级道具大人",
-		  test: function (r) { return hasItem(r, 210) && maxBossSec(r) > 120; } }
+		  test: function (r) { return hasItem(r, 210) && maxBossSec(r) > 120; } },
+		{ r: "myth", name: "GG爆！", desc: "获得「神风！」，且拥有「寄居骷髅帽」或「纵火狂」", detail: "玩家只要按空格就好了，而怪物需要考虑的事就多了",
+		  test: function (r) { return hasItem(r, 40) && (hasItem(r, 375) || hasItem(r, 223)); } },
+		{ r: "myth", name: "自杀之王！", desc: "同时获得「吐根酊」和「我的镜像」", detail: "真正的自杀之王！",
+		  test: function (r) { return hasItem(r, 149) && hasItem(r, 5); } },
+		{ r: "myth", name: "和死神赛跑", desc: "持有被动形态的「达摩克里斯之剑」", detail: "是鲁莽，还是策略？是险境，还是新生？",
+		  test: function (r) { return hasItem(r, 656); } },
+		{ r: "myth", name: "中大奖了！！！", desc: "每局固定 1% 概率", detail: "多玩是对的，献给欧皇的你",
+		  test: function (r) { return luckyOnePercent(r); } },
+
+		// ---------- 传说 ----------
+		{ r: "ur", name: "自爆博士，对吗", desc: "获得「胎儿博士」", detail: "希望你不会被自己干掉",
+		  test: function (r) { return hasItem(r, 52); } },
 	];
 
-	var RARITY = { epic: "史诗", legend: "传奇", myth: "神话" };
+	var RARITY = { epic: "史诗", legend: "传奇", myth: "神话", ur: "传说" };
 
 
 	var tipEl = null;
@@ -836,7 +881,7 @@
 		}
 		add("时间", fmtFull(r));
 		add("本局时长", fmtDur(r.duration) || "—");
-		add("种子", r.seed);
+		add("种子", r.seedStr || (r.seed != null ? r.seed : "-"));
 		add("层数", r.stage);
 		add("连胜", r.streak);
 

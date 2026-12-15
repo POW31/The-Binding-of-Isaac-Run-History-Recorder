@@ -105,7 +105,10 @@ function LEVEL.GetAbsoluteStage(self) return self.stage end
 GAME = { level = LEVEL }
 function GAME.GetRoom() return ROOM end
 function GAME.GetLevel() return LEVEL end
-function GAME.GetSeeds(self) return { GetStartSeed = function() return 12345 end } end
+function GAME.GetSeeds(self)
+	return { GetStartSeed = function() return 12345 end,
+		Seed2String = function(_, x) return "TEST SEED" end }
+end
 function GAME.IsDailyRun() return false end
 function GAME.IsGreedMode() return false end
 function GAME.Difficulty() return 1 end
@@ -254,5 +257,6 @@ if cols[7] ~= "失败" then error("isGameOver=true 应该记失败，实际 " ..
 if cols[37] ~= "13,66" then error("最终饰品应为 13,66，实际 " .. cols[37]) end
 if cols[38] ~= "105,485" then error("最终主动应为 105,485，实际 " .. cols[38]) end
 if cols[39] ~= "105,456,485" then error("最终持有道具应为 105,456,485，实际 " .. cols[39]) end
+if cols[40] ~= "TEST SEED" then error("种子串应为 TEST SEED，实际 " .. cols[40]) end
 if cols[20]:find("456:", 1, true) == nil then error("没碰过台座但最终持有的 456 应该补进道具列表") end
 print("全部断言通过")

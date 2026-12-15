@@ -4,7 +4,7 @@
 -- under mods/RunArchive/records/ (only when io is available).
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "0.4.5"
+local MOD_VERSION = "0.4.6"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -271,6 +271,7 @@ local function serialize()
 			.. "\t" .. table.concat(r.finalTrinkets or {}, ",")
 			.. "\t" .. table.concat(r.finalActives or {}, ",")
 			.. "\t" .. table.concat(r.finalItems or {}, ",")
+			.. "\t" .. flat(r.seedStr or "")
 	end
 	return table.concat(lines, "\n")
 end
@@ -367,6 +368,7 @@ local function deserialize(data)
 						for seg in tostring(f[39] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
 						return list
 					end)(),
+					seedStr = f[40] or "",
 					forms = (function()
 						local list = {}
 						for seg in (f[31] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
@@ -636,8 +638,11 @@ local function beginRun()
 	end
 
 	local seed = 0
+	local seedStr = ""
 	pcall(function()
-		seed = Game():GetSeeds():GetStartSeed()
+		local seeds = Game():GetSeeds()
+		seed = seeds:GetStartSeed()
+		seedStr = tostring(seeds:Seed2String(seed) or "")
 	end)
 
 	local today = ""
@@ -658,6 +663,7 @@ local function beginRun()
 		time = stamp(),
 		date = today,
 		seed = seed,
+		seedStr = seedStr,
 		charId = player:GetPlayerType(),
 		char = playerLabel(player:GetPlayerType()),
 		mode = modeLabel(),
@@ -2654,6 +2660,7 @@ writeViewerData = function()
 			end
 			list[#list + 1] = {
 				time = r.time, date = r.date or "", day = r.day or 0,
+				seed = r.seed or 0, seedStr = r.seedStr or "",
 				charId = r.charId or 0, startChar = r.startChar or 0,
 				char = r.char or "", mode = r.mode or "", stage = r.stage or 0,
 				result = r.result or "", streak = r.streak or 0,
