@@ -442,6 +442,15 @@
 		}
 		return [];
 	}
+	// 兼容旧记录：以前层号用 LevelStage 全局序号（洞穴3/4、深牢5/6、子宫7/8），
+	// 统一折算成每章 I/II（数字 > 2 时按 ((n-1)%2)+1 收回 1/2）
+	function fixFloor(seg) {
+		var m = /^(.*?)(\d+)$/.exec(seg || "");
+		if (!m) return seg;
+		var n = Number(m[2]);
+		if (n >= 1 && n <= 8) return m[1] + (((n - 1) % 2) + 1);
+		return seg;
+	}
 	function normRun(r) {
 		return {
 			time: r.time, date: r.date, day: r.day,
@@ -449,7 +458,7 @@
 			mode: r.mode, stage: r.stage, result: r.result, streak: r.streak,
 			duration: r.duration, active: r.active, baby: r.baby, heartsTotal: r.heartsTotal,
 			killer: r.killer,
-			route: asArr(r.route), forms: asArr(r.forms), shields: asArr(r.shields),
+			route: asArr(r.route).map(fixFloor), forms: asArr(r.forms), shields: asArr(r.shields),
 			items: asArr(r.items), trinkets: asArr(r.trinkets), bosses: asArr(r.bosses),
 			stats: r.stats || {}
 		};
