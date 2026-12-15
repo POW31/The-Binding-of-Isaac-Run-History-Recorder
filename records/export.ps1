@@ -1,0 +1,251 @@
+﻿# 把对局记录导出成 records.js，供 viewer.html 读取。
+# 记录格式为 TSV（每行一局），来源优先级：
+#   1) runs.tsv（本目录，游戏内写入，需要 --luadebug）
+#   2) <游戏目录>\data\runarchive\save1.dat（Mod 存档，兼容模式）
+$ErrorActionPreference = "Stop"
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$game = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $here))
+$tsvMod = Join-Path $here "runs.tsv"
+$tsvSave = Join-Path $game "data\runarchive\save1.dat"
+$out = Join-Path $here "records.js"
+
+$dat = $null
+if (Test-Path -LiteralPath $tsvMod) { $dat = $tsvMod }
+elseif (Test-Path -LiteralPath $tsvSave) { $dat = $tsvSave }
+
+if (-not $dat) {
+	Write-Host "没找到记录数据：" -ForegroundColor Yellow
+	Write-Host "  $tsvMod"
+	Write-Host "  $tsvSave"
+	Write-Host "先在游戏里开启「记录对局」并完整打完一局。"
+	# pause handled by export.bat
+	exit 1
+}
+
+$lines = @(Get-Content -LiteralPath $dat -Encoding UTF8)
+if ($lines.Count -lt 2) {
+	Write-Host "记录文件里还没有对局。" -ForegroundColor Yellow
+	# 仍然写一份空数据，避免页面读旧记录
+	Set-Content -LiteralPath $out -Value ("window.ICONS = {};`nwindow.RECORDS = [];") -Encoding UTF8
+	Write-Host "已写入空记录 -> $out" -ForegroundColor Green
+	# pause handled by export.bat
+	exit 0
+}
+
+$runs = @()
+for ($i = 1; $i -lt $lines.Count; $i++) {
+	$line = $lines[$i]
+	if ([string]::IsNullOrWhiteSpace($line)) { continue }
+	$f = $line -split "`t"
+	if ($f.Count -lt 19) { continue }
+
+	$items = @()
+	if ($f.Count -ge 20 -and $f[19]) {
+		foreach ($chunk in $f[19].Split("|")) {
+			$p = $chunk.Split(":")
+			if ($p.Count -ge 3) {
+				$q = 0
+				if ($p.Count -ge 4) { $q = [int]$p[3] }
+				$k = 0
+				if ($p.Count -ge 5) { $k = [int]$p[4] }
+				$items += [pscustomobject]@{ id = [int]$p[0]; name = $p[1]; count = [int]$p[2]; quality = $q; kind = $k }
+			}
+		}
+	}
+
+	$bosses = @()
+	if ($f.Count -ge 21 -and $f[20]) {
+		foreach ($b in $f[20].Split("|")) {
+			$parts = $b.Split("@")
+			$bn = $parts[0]
+			$bt = ""
+			if ($parts.Count -ge 2) { $bt = $parts[1] }
+			$bid = 0
+			if ($parts.Count -ge 3) { $bid = [int]$parts[2] }
+			$bs = 0
+			if ($parts.Count -ge 4) { $bs = [int]$parts[3] }
+			$bosses += [pscustomobject]@{ name = $bn; time = $bt; type = $bid; sec = $bs }
+		}
+	}
+
+	$dateVal = ""
+	if ($f.Count -ge 22) { $dateVal = $f[21] }
+	$dayVal = 0
+	if ($f.Count -ge 23) { $dayVal = [int]$f[22] }
+	$durVal = 0
+	if ($f.Count -ge 24) { $durVal = [int]$f[23] }
+	$startChar = 0; if ($f.Count -ge 25) { $startChar = [int]$f[24] }
+	$activeVal = 0; if ($f.Count -ge 26) { $activeVal = [int]$f[25] }
+	$babyVal = 0;   if ($f.Count -ge 27) { $babyVal = [int]$f[26] }
+	$heartsTotal = 0; if ($f.Count -ge 28) { $heartsTotal = [int]$f[27] }
+	$routeVal = @()
+	if ($f.Count -ge 29 -and $f[28]) { $routeVal = @($f[28].Split(">")) }
+	$killerVal = ""
+	if ($f.Count -ge 30) { $killerVal = $f[29] }
+	$blackV = 0; if ($f.Count -ge 34) { $blackV = [double]$f[33] }
+	$boneV = 0;  if ($f.Count -ge 35) { $boneV = [double]$f[34] }
+	$rottenV = 0; if ($f.Count -ge 36) { $rottenV = [double]$f[35] }
+	$shieldsVal = @()
+	if ($f.Count -ge 32 -and $f[31]) { $shieldsVal = @($f[31].Split(",")) }
+	$formsVal = @()
+	if ($f.Count -ge 31 -and $f[30]) {
+		$formsVal = @($f[30].Split(",") | ForEach-Object { [int]$_ })
+	}
+
+	$trinkets = @()
+	if ($f.Count -ge 33 -and $f[32]) {
+		foreach ($chunk in $f[32].Split("|")) {
+			$p = $chunk.Split(":")
+			if ($p.Count -ge 2) {
+				$trinkets += [pscustomobject]@{ id = [int]$p[0]; name = $p[1] }
+			}
+		}
+	}
+
+	$runs += [pscustomobject]@{
+		time     = $f[0]
+		date     = $dateVal
+		day      = $dayVal
+		duration = $durVal
+		startChar = $startChar
+		active = $activeVal
+		baby = $babyVal
+		heartsTotal = $heartsTotal
+		route = $routeVal
+		killer = $killerVal
+		forms = $formsVal
+		shields = $shieldsVal
+		seed   = [long]$f[1]
+		charId = [int]$f[2]
+		char   = $f[3]
+		mode   = $f[4]
+		stage  = [int]$f[5]
+		result = $f[6]
+		streak = [int]$f[7]
+		stats  = [pscustomobject]@{
+			damage = $f[8]; tears = $f[9]; range = $f[10]; shotspeed = $f[11]
+			speed = $f[12]; luck = $f[13]; hearts = $f[14]; soul = $f[15]
+			coins = $f[16]; bombs = $f[17]; keys = $f[18]
+			black = $blackV; bone = $boneV; rotten = $rottenV
+		}
+		items  = $items
+		bosses = $bosses
+		trinkets = $trinkets
+	}
+}
+
+# 当日第几局：旧记录没有 day 字段，这里按日期从旧到新重新编号
+$counts = @{}
+for ($i = $runs.Count - 1; $i -ge 0; $i--) {
+	$r = $runs[$i]
+	if (-not $r.date) { $r.date = ($r.time -split '-')[0] }
+	$d = [string]$r.date
+	if (-not $counts.ContainsKey($d)) { $counts[$d] = 0 }
+	$counts[$d] = $counts[$d] + 1
+	if (-not $r.day -or $r.day -le 0) { $r.day = $counts[$d] }
+}
+
+# 旧记录里的名字是本地化键（#DARK_MATTER_NAME），用 id->中文 映射表回填
+$nameMap = @{}
+$mapPath = Join-Path $here "names_zh.json"
+if (Test-Path -LiteralPath $mapPath) {
+	$raw = Get-Content -LiteralPath $mapPath -Raw -Encoding UTF8 | ConvertFrom-Json
+	foreach ($prop in $raw.items.PSObject.Properties) { $nameMap["item_" + $prop.Name] = $prop.Value }
+	foreach ($prop in $raw.trinkets.PSObject.Properties) { $nameMap["trinket_" + $prop.Name] = $prop.Value }
+}
+foreach ($r in $runs) {
+	foreach ($it in $r.items) {
+		if ($it.name -like "#*" -and $nameMap.ContainsKey("item_" + [string]$it.id)) {
+			$it.name = $nameMap["item_" + [string]$it.id]
+		}
+	}
+	foreach ($t in $r.trinkets) {
+		if ($t.name -like "#*" -and $nameMap.ContainsKey("trinket_" + [string]$t.id)) {
+			$t.name = $nameMap["trinket_" + [string]$t.id]
+		}
+	}
+}
+
+$json = "["
+for ($i = 0; $i -lt $runs.Count; $i++) {
+	if ($i -gt 0) { $json += "," }
+	$json += (ConvertTo-Json -InputObject $runs[$i] -Depth 8 -Compress)
+}
+$json += "]"
+
+# 道具图标：从本机解包资源（优先）或游戏自带资源里按 id 复制，按需缓存。
+$iconDirs = @(
+	(Join-Path $game "extracted_resources\resources\gfx\items\collectibles"),
+	(Join-Path $game "resources\gfx\items\collectibles")
+)
+$iconOut = Join-Path $here "icons"
+New-Item -ItemType Directory -Force -Path $iconOut | Out-Null
+
+$copied = 0
+foreach ($r in $runs) {
+	foreach ($it in $r.items) {
+		if (-not $it.id) { continue }
+		$dest = Join-Path $iconOut ("{0}.png" -f $it.id)
+		if (Test-Path -LiteralPath $dest) { continue }
+		$pattern = "collectibles_{0:D3}_*.png" -f [int]$it.id
+		foreach ($d in $iconDirs) {
+			if (-not (Test-Path -LiteralPath $d)) { continue }
+			$f = Get-ChildItem -LiteralPath $d -Filter $pattern -ErrorAction SilentlyContinue | Select-Object -First 1
+			if ($f) {
+				Copy-Item -LiteralPath $f.FullName -Destination $dest
+				$copied++
+				break
+			}
+		}
+	}
+}
+Write-Host "图标：新增 $copied 个（共 $(@(Get-ChildItem -LiteralPath $iconOut -Filter *.png).Count) 个）"
+
+# 饰品图标：gfx/items/trinkets/trinkets_XXX_*.png
+$trinketDirs = @(
+	(Join-Path $game "extracted_resources\resources\gfx\items\trinkets"),
+	(Join-Path $game "resources\gfx\items\trinkets")
+)
+$tCopied = 0
+foreach ($r in $runs) {
+	foreach ($t in $r.trinkets) {
+		if (-not $t.id) { continue }
+		$dest = Join-Path $iconOut ("trinket_{0}.png" -f $t.id)
+		if (Test-Path -LiteralPath $dest) { continue }
+		$pattern = "trinket_{0:D3}_*.png" -f [int]$t.id
+		foreach ($d in $trinketDirs) {
+			if (-not (Test-Path -LiteralPath $d)) { continue }
+			$f = Get-ChildItem -LiteralPath $d -Filter $pattern -ErrorAction SilentlyContinue | Select-Object -First 1
+			if ($f) { Copy-Item -LiteralPath $f.FullName -Destination $dest; $tCopied++; break }
+		}
+	}
+ }
+if ($tCopied -gt 0) { Write-Host "饰品图标：新增 $tCopied 个" }
+
+# 图标内联为 base64：只内联本页真正用到的，避免 records.js 膨胀
+$needed = @{}
+$needed["heart_red"] = 1; $needed["heart_red_half"] = 1; $needed["heart_soul"] = 1
+$needed["stat_damage"] = 1; $needed["stat_tears"] = 1; $needed["stat_range"] = 1
+$needed["stat_shotspeed"] = 1; $needed["stat_speed"] = 1; $needed["stat_luck"] = 1
+$needed["pick_coin"] = 1; $needed["pick_bomb"] = 1; $needed["pick_key"] = 1
+foreach ($r in $runs) {
+	$needed["char_" + [string]$r.charId] = 1
+	foreach ($it in $r.items) { $needed[[string]$it.id] = 1 }
+	foreach ($t in $r.trinkets) { $needed["trinket_" + [string]$t.id] = 1 }
+	foreach ($b in $r.bosses) { if ($b.type) { $needed["boss_" + [string]$b.type] = 1 } }
+}
+
+$iconPairs = @()
+foreach ($f in Get-ChildItem -LiteralPath $iconOut -Filter *.png) {
+	if (-not $needed.ContainsKey($f.BaseName)) { continue }
+	$b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
+	$iconPairs += ('"{0}":"data:image/png;base64,{1}"' -f $f.BaseName, $b64)
+}
+$iconsJs = "window.ICONS = {" + ($iconPairs -join ",") + "};"
+Write-Host "内联图标：$($iconPairs.Count) 个"
+
+Set-Content -LiteralPath $out -Value ($iconsJs + "`nwindow.RECORDS = " + $json + ";") -Encoding UTF8
+Write-Host "已导出 $($runs.Count) 局 -> $out" -ForegroundColor Green
+Start-Process (Join-Path $here "viewer.html")
+

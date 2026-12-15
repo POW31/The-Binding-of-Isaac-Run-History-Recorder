@@ -1,0 +1,15 @@
+{
+  "name": "runarchive-tools",
+  "private": true,
+  "version": "0.4.1",
+  "description": "dev checks for the RunArchive Isaac mod",
+  "scripts": {
+    "check": "node check.js ../main.lua",
+    "smoke": "fengari smoke.lua"
+  },
+  "dependencies": {
+    "fengari": "^0.1.5",
+    "fengari-node-cli": "^0.1.0",
+    "luaparse": "^0.3.1"
+  }
+}

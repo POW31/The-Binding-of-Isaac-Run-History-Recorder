@@ -1,0 +1,7 @@
+这里是对局档案的数据与查看器。
+- runs.tsv     全部记录（游戏写入，每个结算重写）
+- records.js   给 viewer.html 读的数据（游戏 / F8 / export.bat 生成）
+- config.txt   设置（enabled / retain），首次启动自动生成
+- viewer.html  查看器，双击打开；游戏内 F8 也是打开它
+- export.bat   没有 --luadebug 时用它导出并打开查看器
+清空记录：关掉游戏后双击「清空记录.bat」。

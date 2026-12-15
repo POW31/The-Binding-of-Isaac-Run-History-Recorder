@@ -1,0 +1,10 @@
+# 运行时数据（游戏写入，不要提交）
+records/runs.tsv
+records/records.js
+records/config.txt
+
+# 依赖与临时文件
+tools/node_modules/
+tools/package-lock.json
+*.bak
+*.bak-*

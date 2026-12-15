@@ -1,0 +1,2651 @@
+-- Run Archive
+-- Records every run (optional, toggled in Mod Config Menu) so past win streaks can be reviewed.
+-- Data lives in two places: Isaac.SaveModData (works without io) and one JSON file per run
+-- under mods/RunArchive/records/ (only when io is available).
+
+local mod = RegisterMod("RunArchive", 1)
+local MOD_VERSION = "0.4.1"
+-- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
+Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
+
+-- ==================== Config ====================
+local RECORD_DIR = "mods/RunArchive/records/"
+local state = {
+	enabled = true,      -- 新装默认开启；MCM 里可关
+	streak = 0,
+	runs = {},          -- newest first, capped
+}
+local MCM_CAT = "对局档案"
+local MCM_KEY = "RecordRuns"
+
+local DEFAULT_LIMIT = 2000    -- runs kept in the save; adjustable in MCM ("保留局数")
+local CONFIG_FILE = RECORD_DIR .. "config.txt"
+
+local function hasIo()
+	return type(io) == "table" and io.open ~= nil
+end
+
+-- 不装 Mod Config Menu 也能改设置：records/config.txt（改完重启游戏生效）
+-- enabled=1/0  retain=50..10000
+local fileConfig = {}
+
+local function loadConfigFile()
+	fileConfig = {}
+	if not hasIo() then
+		return false
+	end
+	local found = false
+	pcall(function()
+		local f = io.open(CONFIG_FILE, "r")
+		if not f then
+			return
+		end
+		found = true
+		for line in f:lines() do
+			line = tostring(line):gsub("#.*$", "")
+			local k, v = line:match("^%s*(%w+)%s*=%s*(%S+)%s*$")
+			if k == "enabled" then
+				if v == "1" or v == "true" or v == "on" then
+					fileConfig.enabled = true
+				elseif v == "0" or v == "false" or v == "off" then
+					fileConfig.enabled = false
+				end
+			elseif k == "retain" then
+				local n = tonumber(v)
+				if n and n >= 50 then
+					fileConfig.retain = math.floor(math.min(n, 10000))
+				end
+			end
+		end
+		f:close()
+	end)
+	return found
+end
+
+local function writeConfigFile()
+	if not hasIo() then
+		return
+	end
+	pcall(function()
+		local f = io.open(CONFIG_FILE, "w")
+		if not f then
+			return
+		end
+		f:write("# 对局档案 设置（改完重启游戏生效）\n")
+		f:write("# enabled: 1 记录对局 / 0 关闭\n")
+		f:write("# retain: 保留局数，50-10000\n")
+		f:write("enabled=" .. (state.enabled and "1" or "0") .. "\n")
+		f:write("retain=" .. tostring(state.retain or DEFAULT_LIMIT) .. "\n")
+		f:close()
+	end)
+end
+
+-- 保留局数：MCM 优先，其次 config.txt，最后默认值
+local function currentRetain()
+	if ModConfigMenu and ModConfigMenu.Config and ModConfigMenu.Config[MCM_CAT] then
+		local configured = tonumber(ModConfigMenu.Config[MCM_CAT].Retain)
+		if configured and configured >= 50 then
+			return math.floor(configured)
+		end
+	end
+	local n = tonumber(state.retain)
+	if n and n >= 50 then
+		return math.floor(math.min(n, 10000))
+	end
+	return DEFAULT_LIMIT
+end
+
+local function hasOs()
+	return type(os) == "table" and os.execute ~= nil
+end
+
+-- Minimal JSON writer. The engine's json.encode threw on our table ("save encode failed"),
+-- so keep our own: only what we actually store (strings, numbers, booleans, arrays,
+-- string-keyed objects). UTF-8 is written raw, which JSON allows.
+local function jsonString(str)
+	str = tostring(str)
+	str = str:gsub("\\", "\\\\"):gsub('"', '\\"')
+	str = str:gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+	return '"' .. str .. '"'
+end
+
+local function encodeValue(value, out)
+	local kind = type(value)
+	if kind == "nil" then
+		out[#out + 1] = "null"
+	elseif kind == "boolean" then
+		out[#out + 1] = value and "true" or "false"
+	elseif kind == "number" then
+		out[#out + 1] = string.format("%.14g", value)
+	elseif kind == "string" then
+		out[#out + 1] = jsonString(value)
+	elseif kind == "table" then
+		local count = #value
+		if count > 0 then
+			out[#out + 1] = "["
+			for i = 1, count do
+				if i > 1 then out[#out + 1] = "," end
+				encodeValue(value[i], out)
+			end
+			out[#out + 1] = "]"
+		else
+			out[#out + 1] = "{"
+			local first = true
+			for k, v in pairs(value) do
+				if type(k) == "string" or type(k) == "number" then
+					if not first then out[#out + 1] = "," end
+					first = false
+					out[#out + 1] = jsonString(tostring(k)) .. ":"
+					encodeValue(v, out)
+				end
+			end
+			out[#out + 1] = "}"
+		end
+	else
+		out[#out + 1] = "null"
+	end
+end
+
+local function encodeJson(value)
+	local out = {}
+	encodeValue(value, out)
+	return table.concat(out)
+end
+
+local writeViewerData   -- forward declaration: finalizeRun uses it before its body
+local pushRoute         -- forward declaration: beginRun (below) calls it before its body
+local refreshEnabled    -- forward declaration: POST_GAME_STARTED calls it before its body
+
+-- 名字要进 TSV：制表符/换行/分隔符会把行结构撑坏，统一压平
+local function flat(text)
+	text = tostring(text or "")
+	text = text:gsub("[\t\r\n]+", " "):gsub("[|>@]", " ")
+	return text
+end
+
+-- Persistence is a plain TSV blob: the engine's json lib refused to encode our table, and
+-- we need it readable back without any JSON parser. One line per run, then two trailing
+-- columns for items ("id:name:count|...") and bosses ("a|b").
+local function serialize()
+	local lines = { string.format("RA1\t%d\t%d", state.enabled and 1 or 0, state.streak or 0) }
+	for _, r in ipairs(state.runs or {}) do
+		local st = r.stats or {}
+		local row = {
+			r.time or "", r.seed or 0, r.charId or 0, r.char or "", r.mode or "",
+			r.stage or 0, r.result or "", r.streak or 0,
+			st.damage or "", st.tears or "", st.range or "", st.shotspeed or "",
+			st.speed or "", st.luck or "", st.hearts or "", st.soul or "",
+			st.coins or "", st.bombs or "", st.keys or "",
+		}
+		local items = {}
+		for _, it in ipairs(r.items or {}) do
+			items[#items + 1] = tostring(it.id) .. ":" .. flat(it.name) .. ":" .. tostring(it.count or 1)
+				.. ":" .. tostring(it.quality or 0) .. ":" .. tostring(it.kind or 0)
+		end
+		local bosses = {}
+		for _, b in ipairs(r.bosses or {}) do
+			bosses[#bosses + 1] = tostring(b)
+		end
+		lines[#lines + 1] = table.concat(row, "\t") .. "\t" .. table.concat(items, "|")
+			.. "\t" .. table.concat(bosses, "|")
+			.. "\t" .. tostring(r.date or "") .. "\t" .. tostring(r.day or 0)
+			.. "\t" .. tostring(r.duration or 0)
+			.. "\t" .. tostring(r.startChar or 0)
+			.. "\t" .. tostring(r.active or 0)
+			.. "\t" .. tostring(r.baby or 0)
+			.. "\t" .. tostring(r.heartsTotal or 0)
+			.. "\t" .. table.concat(r.route or {}, ">")
+			.. "\t" .. flat(r.killer or "")
+			.. "\t" .. table.concat(r.forms or {}, ",")
+			.. "\t" .. table.concat(r.shields or {}, ",")
+			.. "\t" .. (function()
+				local list = {}
+				for _, t in ipairs(r.trinkets or {}) do
+					list[#list + 1] = tostring(t.id) .. ":" .. flat(t.name) .. ":1"
+				end
+				return table.concat(list, "|")
+			end)()
+			.. "\t" .. tostring(st.black or 0)
+			.. "\t" .. tostring(st.bone or 0)
+			.. "\t" .. tostring(st.rotten or 0)
+	end
+	return table.concat(lines, "\n")
+end
+
+local function splitFields(line)
+	local out = {}
+	for field in (line .. "\t"):gmatch("(.-)\t") do
+		out[#out + 1] = field
+	end
+	return out
+end
+
+local function deserialize(data)
+	state.runs = {}
+	local first = true
+	for line in data:gmatch("[^\r\n]+") do
+		local f = splitFields(line)
+		if first then
+			first = false
+			if f[1] == "RA1" then
+				state.enabled = f[2] == "1"
+				state.streak = tonumber(f[3]) or 0
+			end
+		else
+			if #f >= 19 then
+				local items = {}
+				for chunk in (f[20] or ""):gmatch("[^|]+") do
+					local id, name, count, quality, kind = chunk:match("^(%-?%d+):(.-):(%d+):(%d+):(%d+)$")
+					if not id then
+						id, name, count, quality = chunk:match("^(%-?%d+):(.-):(%d+):(%d+)$")
+					end
+					if not id then
+						id, name, count = chunk:match("^(%-?%d+):(.-):(%d+)$")
+					end
+					if id then
+						items[#items + 1] = { id = tonumber(id), name = name, count = tonumber(count),
+							quality = tonumber(quality) or 0, kind = tonumber(kind) or 0 }
+					end
+				end
+				local bosses = {}
+				for chunk in (f[21] or ""):gmatch("[^|]+") do
+					bosses[#bosses + 1] = chunk
+				end
+				state.runs[#state.runs + 1] = {
+					time = f[1], seed = tonumber(f[2]) or 0, charId = tonumber(f[3]) or 0,
+					char = f[4], mode = f[5], stage = tonumber(f[6]) or 0,
+					result = f[7], streak = tonumber(f[8]) or 0,
+					stats = {
+						damage = f[9], tears = f[10], range = f[11], shotspeed = f[12],
+						speed = f[13], luck = f[14], hearts = f[15], soul = f[16],
+						coins = f[17], bombs = f[18], keys = f[19],
+
+					},
+					items = items, bosses = bosses,
+					trinkets = (function()
+						local list = {}
+						for chunk in (f[33] or ""):gmatch("[^|]+") do
+							local id, name = chunk:match("^(%d+):(.*):%d+$")
+							if id then list[#list + 1] = { id = tonumber(id), name = name } end
+						end
+						return list
+					end)(),
+					date = f[22] or "", day = tonumber(f[23]) or 0,
+					duration = tonumber(f[24]) or 0,
+					startChar = tonumber(f[25]) or 0,
+					active = tonumber(f[26]) or 0,
+					baby = tonumber(f[27]) or 0,
+					heartsTotal = tonumber(f[28]) or 0,
+					route = (function()
+						local list = {}
+						for seg in (f[29] or ""):gmatch("[^>]+") do list[#list + 1] = seg end
+						return list
+					end)(),
+					killer = f[30] or "",
+					shields = (function()
+						local list = {}
+						for seg in (f[32] or ""):gmatch("[^,]+") do list[#list + 1] = seg end
+						return list
+					end)(),
+					black = tonumber(f[34]) or 0, bone = tonumber(f[35]) or 0,
+					rotten = tonumber(f[36]) or 0,
+					forms = (function()
+						local list = {}
+						for seg in (f[31] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
+						return list
+					end)(),
+				}
+			end
+		end
+	end
+end
+
+local function saveState()
+	local blob = serialize()
+
+	if hasIo() then
+		pcall(function()
+			local f = io.open(RECORD_DIR .. "runs.tsv", "w")
+			if f then
+				f:write(blob)
+				f:close()
+			end
+		end)
+	end
+
+	Isaac.DebugString("[RunArchive] saved runs=" .. tostring(#(state.runs or {}))
+		.. " bytes=" .. tostring(#blob))
+
+	local okMethod = pcall(function()
+		mod:SaveData(blob)
+	end)
+	if not okMethod then
+		pcall(function()
+			Isaac.SaveModData(mod, blob)
+		end)
+	end
+end
+
+local function loadState()
+	local data = nil
+
+	if hasIo() then
+		-- runs.tsv wins: it is what this build writes
+		pcall(function()
+			local f = io.open(RECORD_DIR .. "runs.tsv", "r")
+			if f then
+				data = f:read("*a")
+				f:close()
+			end
+		end)
+	end
+
+	if data == "" then
+		-- runs.tsv 存在但为空：用户主动清空，不要再用旧存档回填
+		state.runs = {}
+		state.streak = 0
+		return
+	end
+
+	if not data then
+		local ok, raw = pcall(function()
+			return mod:LoadData()
+		end)
+		if ok and type(raw) == "string" and raw ~= "" then
+			data = raw
+		else
+			data = Isaac.LoadModData(mod)
+		end
+	end
+
+	if data and data ~= "" then
+		pcall(deserialize, data)
+	end
+
+	-- Backfill for rows written before date/day existed: derive the date from the timestamp
+	-- and number the runs within each day oldest-first.
+	local counts = {}
+	for i = #(state.runs or {}), 1, -1 do
+		local r = state.runs[i]
+		if not r.date or r.date == "" then
+			r.date = tostring(r.time or ""):sub(1, 8)
+		end
+		local day = r.date
+		counts[day] = (counts[day] or 0) + 1
+		if (r.day or 0) == 0 then
+			r.day = counts[day]
+		else
+			counts[day] = math.max(counts[day], r.day)
+		end
+	end
+end
+
+loadState()
+
+-- config.txt 是给没有 MCM 的环境用的：文件里写了就以文件为准
+do
+	local found = loadConfigFile()
+	if fileConfig.enabled ~= nil then
+		state.enabled = fileConfig.enabled
+	end
+	if fileConfig.retain ~= nil then
+		state.retain = fileConfig.retain
+	end
+	if not found then
+		writeConfigFile()      -- 首次启动落一份，方便玩家直接改
+	end
+end
+
+-- ==================== Run buffer ====================
+
+local run = nil          -- current run being recorded
+local seq = 0            -- fallback timestamp counter
+
+local function stamp()
+	if hasOs() and os.date then
+		local ok, s = pcall(function()
+			return os.date("%Y%m%d-%H:%M:%S")
+		end)
+		if ok and s then
+			return s
+		end
+	end
+	seq = seq + 1
+	return string.format("run%04d", seq)
+end
+
+local PLAYER_NAMES = {
+	[PlayerType.PLAYER_ISAAC] = "以撒",
+	[PlayerType.PLAYER_MAGDALENE] = "抹大拉",
+	[PlayerType.PLAYER_CAIN] = "该隐",
+	[PlayerType.PLAYER_JUDAS] = "犹大",
+	[PlayerType.PLAYER_BLUEBABY] = "???",
+	[PlayerType.PLAYER_EVE] = "夏娃",
+	[PlayerType.PLAYER_SAMSON] = "参孙",
+	[PlayerType.PLAYER_AZAZEL] = "阿撒泻勒",
+	[PlayerType.PLAYER_LAZARUS] = "拉撒路",
+	[PlayerType.PLAYER_EDEN] = "伊甸",
+	[PlayerType.PLAYER_THELOST] = "游魂",
+	[PlayerType.PLAYER_LAZARUS2] = "复活的拉撒路",
+	[PlayerType.PLAYER_BLACKJUDAS] = "犹大之影",
+	[PlayerType.PLAYER_LILITH] = "莉莉丝",
+	[PlayerType.PLAYER_KEEPER] = "店主",
+	[PlayerType.PLAYER_APOLLYON] = "亚玻伦",
+	[PlayerType.PLAYER_THEFORGOTTEN] = "遗骸",
+	[PlayerType.PLAYER_THESOUL] = "遗骸之魂",
+	[PlayerType.PLAYER_BETHANY] = "伯大尼",
+	[PlayerType.PLAYER_JACOB] = "雅各&以扫",
+	[PlayerType.PLAYER_ESAU] = "以扫",
+
+	[PlayerType.PLAYER_ISAAC_B] = "堕化以撒",
+	[PlayerType.PLAYER_MAGDALENE_B] = "堕化抹大拉",
+	[PlayerType.PLAYER_CAIN_B] = "堕化该隐",
+	[PlayerType.PLAYER_JUDAS_B] = "堕化犹大",
+	[PlayerType.PLAYER_BLUEBABY_B] = "堕化???",
+	[PlayerType.PLAYER_EVE_B] = "堕化夏娃",
+	[PlayerType.PLAYER_SAMSON_B] = "堕化参孙",
+	[PlayerType.PLAYER_AZAZEL_B] = "堕化阿撒泻勒",
+	[PlayerType.PLAYER_LAZARUS_B] = "堕化拉撒路",
+	[PlayerType.PLAYER_EDEN_B] = "堕化伊甸",
+	[PlayerType.PLAYER_THELOST_B] = "堕化游魂",
+	[PlayerType.PLAYER_LILITH_B] = "堕化莉莉丝",
+	[PlayerType.PLAYER_KEEPER_B] = "堕化店主",
+	[PlayerType.PLAYER_APOLLYON_B] = "堕化亚玻伦",
+	[PlayerType.PLAYER_THEFORGOTTEN_B] = "堕化遗骸",
+	[PlayerType.PLAYER_BETHANY_B] = "堕化伯大尼",
+	[PlayerType.PLAYER_JACOB_B] = "堕化雅各",
+	[PlayerType.PLAYER_LAZARUS2_B] = "死亡的堕化拉撒路",
+	[PlayerType.PLAYER_JACOB2_B] = "堕化雅各之魂",
+	[PlayerType.PLAYER_THESOUL_B] = "堕化遗骸之魂",
+}
+
+local function playerLabel(playerType)
+	if PLAYER_NAMES[playerType] then
+		return PLAYER_NAMES[playerType]
+	end
+	-- Unknown / modded character: ask the engine, then fall back to the raw id.
+	local ok, name = pcall(function()
+		return Isaac.GetPlayerTypeName(playerType)
+	end)
+	if ok and type(name) == "string" and name ~= "" then
+		return name
+	end
+	return "角色" .. tostring(playerType)
+end
+
+local function callOr(args, fallback)
+	local ok, value = pcall(function()
+		return Game()[args[1]](Game(), table.unpack(args, 2))
+	end)
+	if ok then
+		return value
+	end
+	return fallback
+end
+
+local function modeLabel()
+	local challenge = 0
+	pcall(function()
+		challenge = Isaac.GetChallenge() or 0
+	end)
+
+	local daily, greed, hard = false, false, false
+	pcall(function()
+		daily = Game():IsDailyRun() == true
+	end)
+	pcall(function()
+		greed = Game():IsGreedMode() == true
+	end)
+	pcall(function()
+		hard = Game().Difficulty ~= Difficulty.DIFFICULTY_NORMAL
+	end)
+
+	local label
+	if daily then
+		label = "每日"
+	elseif challenge and challenge > 0 then
+		label = "挑战 " .. tostring(challenge)
+	elseif greed and hard then
+		label = "困难贪婪"
+	elseif greed then
+		label = "贪婪"
+	elseif hard then
+		label = "困难"
+	else
+		label = "普通"
+	end
+
+	local stage = 0
+	pcall(function()
+		stage = Game():GetLevel():GetStage()
+	end)
+	return label
+end
+
+local function snapshotStats(player)
+	local tears = 30 / (player.MaxFireDelay + 1)
+	local function g(fn)
+		local ok, v = pcall(fn)
+		if ok and type(v) == "number" then return v end
+		return 0
+	end
+	return {
+		damage = string.format("%.1f", player.Damage),
+		tears = string.format("%.1f", tears),
+		range = string.format("%.1f", player.TearRange / 40),
+		speed = string.format("%.2f", player.MoveSpeed),
+		shotspeed = string.format("%.2f", player.ShotSpeed),
+		luck = string.format("%.1f", player.Luck),
+		hearts = player:GetHearts() / 2,
+		soul = player:GetSoulHearts() / 2,
+		black = g(function() return player:GetBlackHearts() end) / 2,
+		bone = g(function() return player:GetBoneHearts() end) / 2,
+		rotten = g(function() return player:GetRottenHearts() end) / 2,
+		coins = player:GetNumCoins(),
+		bombs = player:GetNumBombs(),
+		keys = player:GetNumKeys(),
+	}
+end
+
+local function beginRun()
+	state.runs = state.runs or {}
+	state.streak = state.streak or 0
+
+	local player = Isaac.GetPlayer(0)
+	if not player then
+		run = nil
+		return
+	end
+
+	local seed = 0
+	pcall(function()
+		seed = Game():GetSeeds():GetStartSeed()
+	end)
+
+	local today = ""
+	if hasOs() and os.date then
+		pcall(function()
+			today = os.date("%Y%m%d")
+		end)
+	end
+
+	local startChar = 0
+	pcall(function()
+		startChar = Isaac.GetPlayer(0):GetPlayerType()
+	end)
+
+	run = {
+		startMs = Isaac.GetTime(),
+		startChar = startChar,
+		time = stamp(),
+		date = today,
+		seed = seed,
+		charId = player:GetPlayerType(),
+		char = playerLabel(player:GetPlayerType()),
+		mode = modeLabel(),
+		stage = Game():GetLevel():GetStage(),
+		items = {},
+		trinkets = {},
+		bosses = {},
+		_needFloor = true,
+		_floorDelay = 10,
+	}
+	pushRoute()
+end
+
+-- ==================== Recording ====================
+-- 自动生成：取自 EID descriptions/names/zh_cn.lua（道具/饰品中文名），勿手改。
+local ZH_ITEM_NAMES = {
+	[1] = "悲伤洋葱",
+	[2] = "内眼",
+	[3] = "弯勺魔术",
+	[4] = "柯吉猫的头",
+	[5] = "我的镜像",
+	[6] = "小号",
+	[7] = "殉道者之血",
+	[8] = "波比兄弟",
+	[9] = "粪臭素",
+	[10] = "苍蝇光环",
+	[11] = "1UP!",
+	[12] = "魔法蘑菇",
+	[13] = "病毒",
+	[14] = "过量类固醇",
+	[15] = "<3",
+	[16] = "生肝",
+	[17] = "骷髅钥匙",
+	[18] = "一美元",
+	[19] = "轰！",
+	[20] = "超凡升天",
+	[21] = "指南针",
+	[22] = "午餐",
+	[23] = "正餐",
+	[24] = "甜点",
+	[25] = "早餐",
+	[26] = "烂肉",
+	[27] = "木头勺子",
+	[28] = "皮带",
+	[29] = "妈妈的内裤",
+	[30] = "妈妈的高跟鞋",
+	[31] = "妈妈的口红",
+	[32] = "铁丝衣架",
+	[33] = "圣经",
+	[34] = "彼列之书",
+	[35] = "死灵之书",
+	[36] = "大便",
+	[37] = "炸弹先生",
+	[38] = "塔米猫的头",
+	[39] = "妈妈的胸罩",
+	[40] = "神风！",
+	[41] = "妈妈的卫生巾",
+	[42] = "鲍勃的烂头",
+	[44] = "传送！",
+	[45] = "美味的心",
+	[46] = "幸运脚",
+	[47] = "胎儿博士的遥控器",
+	[48] = "丘比特之箭",
+	[49] = "嗖-哒-呜！",
+	[50] = "史蒂文",
+	[51] = "五芒星",
+	[52] = "胎儿博士",
+	[53] = "万磁王",
+	[54] = "藏宝图",
+	[55] = "妈妈的眼睛",
+	[56] = "烦事柠檬",
+	[57] = "仰慕之交",
+	[58] = "影之书",
+	[59] = "彼列之书",
+	[60] = "梯子",
+	[62] = "吸血鬼之魅",
+	[63] = "蓄电池",
+	[64] = "Steam大促",
+	[65] = "无政府主义者食谱",
+	[66] = "沙漏",
+	[67] = "玛姬姐妹",
+	[68] = "科技",
+	[69] = "巧克力牛奶",
+	[70] = "生长激素",
+	[71] = "小蘑菇",
+	[72] = "念珠",
+	[73] = "肉块",
+	[74] = "25美分",
+	[75] = "药学博士证",
+	[76] = "X光透视",
+	[77] = "彩虹独角兽",
+	[78] = "启示录",
+	[79] = "咒印",
+	[80] = "契约",
+	[81] = "嗝屁猫",
+	[82] = "深渊领主",
+	[83] = "钉子",
+	[84] = "我们需要深入挖掘！",
+	[85] = "卡牌盒",
+	[86] = "萌死戳的牙",
+	[87] = "洛基的角",
+	[88] = "小胖蛆",
+	[89] = "蜘蛛之咬",
+	[90] = "小石头",
+	[91] = "探窟帽",
+	[92] = "超级绷带",
+	[93] = "游戏掌机",
+	[94] = "硬币袋",
+	[95] = "机器宝宝",
+	[96] = "查德宝宝",
+	[97] = "七原罪之书",
+	[98] = "圣遗物",
+	[99] = "吉什宝宝",
+	[100] = "史蒂文宝宝",
+	[101] = "光环",
+	[102] = "妈妈的药瓶",
+	[103] = "普通感冒",
+	[104] = "寄生虫",
+	[105] = "六面骰",
+	[106] = "大爆弹先生",
+	[107] = "锯齿剪",
+	[108] = "圣饼",
+	[109] = "金钱=力量",
+	[110] = "妈妈的美瞳",
+	[111] = "豆子",
+	[112] = "守护天使",
+	[113] = "恶魔宝宝",
+	[114] = "妈妈的菜刀",
+	[115] = "通灵板",
+	[116] = "9伏特",
+	[117] = "死鸟",
+	[118] = "硫磺火",
+	[119] = "血袋",
+	[120] = "怪异蘑菇(小)",
+	[121] = "怪异蘑菇(大)",
+	[122] = "巴比伦大淫妇",
+	[123] = "怪物手册",
+	[124] = "死海古卷",
+	[125] = "波比炸弹",
+	[126] = "剃刀片",
+	[127] = "遗忘药",
+	[128] = "孤独一生",
+	[129] = "桶装猪油",
+	[130] = "小黑马",
+	[131] = "炸弹袋",
+	[132] = "煤块",
+	[133] = "嗝屁猫的爪子",
+	[134] = "嗝屁猫的尾巴",
+	[135] = "献血袋",
+	[136] = "最好的朋友",
+	[137] = "起爆器",
+	[138] = "圣痕",
+	[139] = "妈妈的钱包",
+	[140] = "鲍勃的诅咒",
+	[141] = "盛装男孩",
+	[142] = "肩衣",
+	[143] = "混合麻药",
+	[144] = "乞丐朋友",
+	[145] = "嗝屁猫的头",
+	[146] = "祈祷卡",
+	[147] = "残损铁镐",
+	[148] = "害虫横行",
+	[149] = "吐根酊",
+	[150] = "严厉的爱",
+	[151] = "虫群复击",
+	[152] = "科技II",
+	[153] = "变异蜘蛛",
+	[154] = "化学剥皮法",
+	[155] = "窥眼",
+	[156] = "修女服",
+	[157] = "嗜血",
+	[158] = "水晶球",
+	[159] = "夜之幽魂",
+	[160] = "撕裂苍穹",
+	[161] = "安卡十字",
+	[162] = "凯尔特十字",
+	[163] = "幽灵宝宝",
+	[164] = "蓝蜡烛",
+	[165] = "九尾鞭",
+	[166] = "二十面骰",
+	[167] = "小丑宝宝",
+	[168] = "史诗胎儿博士",
+	[169] = "巨人独眼",
+	[170] = "长腿蛛父",
+	[171] = "蜘蛛屁股",
+	[172] = "献祭匕首",
+	[173] = "主教冠",
+	[174] = "彩虹宝宝",
+	[175] = "爸爸的钥匙",
+	[176] = "干细胞",
+	[177] = "便携式老虎机",
+	[178] = "圣水",
+	[179] = "宿命",
+	[180] = "黑豆",
+	[181] = "小白马",
+	[182] = "圣心",
+	[183] = "牙签",
+	[184] = "圣杯",
+	[185] = "死鸽",
+	[186] = "血之权利",
+	[187] = "嗝屁猫的毛球",
+	[188] = "亚伯",
+	[189] = "超级食肉男孩死忠粉",
+	[190] = "烟火盛宴",
+	[191] = "3美元纸币",
+	[192] = "心灵感应傻瓜式教程",
+	[193] = "生肉！",
+	[194] = "魔力八号球",
+	[195] = "妈妈的零钱包",
+	[196] = "挤压玩具",
+	[197] = "耶稣果汁",
+	[198] = "盒子",
+	[199] = "妈妈的钥匙",
+	[200] = "妈妈的眼影",
+	[201] = "铁块",
+	[202] = "弥达斯之触",
+	[203] = "慈善捆绑包",
+	[204] = "挎包",
+	[205] = "锋利插头",
+	[206] = "断头台",
+	[207] = "绷带球",
+	[208] = "冠军腰带",
+	[209] = "屁股炸弹",
+	[210] = "狸猫树叶",
+	[211] = "蜘蛛宝宝",
+	[212] = "嗝屁猫的项圈",
+	[213] = "丢失的隐形眼镜",
+	[214] = "贫血",
+	[215] = "山羊头",
+	[216] = "仪式法袍",
+	[217] = "妈妈的假发",
+	[218] = "胎盘",
+	[219] = "旧绷带",
+	[220] = "悲伤炸弹",
+	[221] = "橡胶胶水",
+	[222] = "反重力",
+	[223] = "纵火狂",
+	[224] = "柯吉猫的身体",
+	[225] = "兽性面具",
+	[226] = "黑莲花",
+	[227] = "小猪存钱罐",
+	[228] = "妈妈的香水",
+	[229] = "萌死戳的肺",
+	[230] = "亚巴顿",
+	[231] = "焦油球",
+	[232] = "怀表",
+	[233] = "小小星球",
+	[234] = "害虫横行II",
+	[236] = "大肠杆菌",
+	[237] = "死神之触",
+	[238] = "钥匙碎片1",
+	[239] = "钥匙碎片2",
+	[240] = "实验性疗法",
+	[241] = "地狱契约",
+	[242] = "耻辱假面",
+	[243] = "三位一体盾",
+	[244] = "科技0.5",
+	[245] = "完美视力",
+	[246] = "蓝地图",
+	[247] = "好朋友一辈子！",
+	[248] = "虫群之心",
+	[249] = "额外选择",
+	[250] = "炸弹买一送一",
+	[251] = "新手牌组",
+	[252] = "小药袋",
+	[253] = "魔法血痂",
+	[254] = "血块",
+	[255] = "螺丝",
+	[256] = "炙热炸弹",
+	[257] = "火焰意志",
+	[258] = "编号丢失",
+	[259] = "暗物质",
+	[260] = "黑蜡烛",
+	[261] = "眼球突出",
+	[262] = "遗失的书页2",
+	[263] = "透明符文",
+	[264] = "智能苍蝇",
+	[265] = "枯骨宝宝",
+	[266] = "粘液卵囊",
+	[267] = "机器宝宝2.0",
+	[268] = "腐烂宝宝",
+	[269] = "无头宝宝",
+	[270] = "水蛭",
+	[271] = "神秘的袋子",
+	[272] = "大美蝇",
+	[273] = "鲍勃的脑浆子",
+	[274] = "生死之交",
+	[275] = "硫磺火宝宝",
+	[276] = "以撒的心脏",
+	[277] = "恶灵宝宝",
+	[278] = "黑暗乞丐",
+	[279] = "大粉丝",
+	[280] = "长腿蛛妹妹",
+	[281] = "受气包",
+	[282] = "跳跃教程",
+	[283] = "一百面骰",
+	[284] = "四面骰",
+	[285] = "十面骰",
+	[286] = "空白卡牌",
+	[287] = "秘密之书",
+	[288] = "蜘蛛盒",
+	[289] = "红蜡烛",
+	[290] = "罐子",
+	[291] = "冲水！",
+	[292] = "撒但圣经",
+	[293] = "坎卜斯的头",
+	[294] = "棉豆",
+	[295] = "魔术手指",
+	[296] = "转换器",
+	[297] = "潘多拉魔盒",
+	[298] = "独角兽的残角",
+	[299] = "金牛座",
+	[300] = "白羊座",
+	[301] = "巨蟹座",
+	[302] = "狮子座",
+	[303] = "室女座",
+	[304] = "天秤座",
+	[305] = "天蝎座",
+	[306] = "人马座",
+	[307] = "摩羯座",
+	[308] = "宝瓶座",
+	[309] = "双鱼座",
+	[310] = "夏娃的睫毛膏",
+	[311] = "犹大的影子",
+	[312] = "抹大拉的蝴蝶结",
+	[313] = "神圣屏障",
+	[314] = "霹雳大腿",
+	[315] = "怪异磁铁",
+	[316] = "诅咒之眼",
+	[317] = "神秘液体",
+	[318] = "双子座",
+	[319] = "该隐的另一只眼",
+	[320] = "???唯一的朋友",
+	[321] = "参孙的脚镣",
+	[322] = "蒙戈宝宝",
+	[323] = "以撒的泪盆",
+	[324] = "未定义",
+	[325] = "剪刀",
+	[326] = "生命之息",
+	[327] = "全家福",
+	[328] = "底片",
+	[329] = "鲁多维科科技",
+	[330] = "豆奶",
+	[331] = "神性",
+	[332] = "拉撒路的绷带",
+	[333] = "思想",
+	[334] = "肉体",
+	[335] = "灵魂",
+	[336] = "烂洋葱",
+	[337] = "损坏的怀表",
+	[338] = "回旋镖",
+	[339] = "安全别针",
+	[340] = "咖啡因片",
+	[341] = "撕碎的照片",
+	[342] = "蓝盖蘑菇",
+	[343] = "弹簧锁钥匙",
+	[344] = "火柴盒",
+	[345] = "合成油脂",
+	[346] = "零食",
+	[347] = "复视",
+	[348] = "安慰剂",
+	[349] = "木制镍币",
+	[350] = "毒性休克",
+	[351] = "超级豆子",
+	[352] = "玻璃大炮",
+	[353] = "炸弹人",
+	[354] = "琥珀爆米花",
+	[355] = "妈妈的珍珠项链",
+	[356] = "车载电池",
+	[357] = "朋友盒",
+	[358] = "蠢巫帽",
+	[359] = "八寸钉",
+	[360] = "淫魔",
+	[361] = "宿命的报答",
+	[362] = "小箱子",
+	[363] = "宣誓守护者",
+	[364] = "浅交朋友",
+	[365] = "迷路苍蝇",
+	[366] = "分裂炸弹",
+	[367] = "粘性炸弹",
+	[368] = "溢泪症",
+	[369] = "连续统",
+	[370] = "玩偶先生",
+	[371] = "塔之诅咒",
+	[372] = "充电宝宝",
+	[373] = "死亡之眼",
+	[374] = "圣光",
+	[375] = "寄居骷髅帽",
+	[376] = "补货",
+	[377] = "爆裂虫卵",
+	[378] = "大号",
+	[379] = "双瞳",
+	[380] = "充钱游戏",
+	[381] = "伊甸的祝福",
+	[382] = "友好球",
+	[383] = "眼泪引爆器",
+	[384] = "肉山宝宝",
+	[385] = "乞丐宝",
+	[386] = "十二面骰",
+	[387] = "香炉",
+	[388] = "钥匙乞丐",
+	[389] = "符文袋",
+	[390] = "撒拉弗",
+	[391] = "背叛",
+	[392] = "黄道十二宫",
+	[393] = "蛇蝎之吻",
+	[394] = "十字准星",
+	[395] = "科技X",
+	[396] = "心室手术刀",
+	[397] = "牵引光束",
+	[398] = "神体蘑菇",
+	[399] = "虚空之喉",
+	[400] = "命运之矛",
+	[401] = "爆炸物",
+	[402] = "混沌",
+	[403] = "蜘蛛模组",
+	[404] = "放屁宝宝",
+	[405] = "恶性漏洞",
+	[406] = "八面骰",
+	[407] = "纯洁",
+	[408] = "祭祀之刃",
+	[409] = "空容器",
+	[410] = "邪恶之眼",
+	[411] = "血嗜",
+	[412] = "恶魔受胎",
+	[413] = "圣灵受胎",
+	[414] = "更多选择",
+	[415] = "光明之冠",
+	[416] = "深口袋",
+	[417] = "魅魔",
+	[418] = "水果蛋糕",
+	[419] = "传送2.0",
+	[420] = "黑色粉末",
+	[421] = "腰豆",
+	[422] = "发光沙漏",
+	[423] = "保护之环",
+	[424] = "福袋头",
+	[425] = "小夜灯",
+	[426] = "狂热粉丝",
+	[427] = "工矿炸药包",
+	[428] = "睡衣",
+	[429] = "店主的头",
+	[430] = "狙击蝇老爹",
+	[431] = "多维宝宝",
+	[432] = "闪光炸弹",
+	[433] = "我的影子",
+	[434] = "苍蝇罐",
+	[435] = "洛基宝宝",
+	[436] = "牛奶！",
+	[437] = "七面骰",
+	[438] = "奶嘴",
+	[439] = "妈妈的盒子",
+	[440] = "肾结石",
+	[441] = "超级喷射",
+	[442] = "黑王子之冠",
+	[443] = "苹果！",
+	[444] = "铅笔",
+	[445] = "狗牙",
+	[446] = "烂牙",
+	[447] = "流连豆",
+	[448] = "玻璃碎片",
+	[449] = "金属板",
+	[450] = "贪婪的眼睛",
+	[451] = "塔罗牌桌布",
+	[452] = "静脉曲张",
+	[453] = "复杂性骨折",
+	[454] = "多指畸形",
+	[455] = "爸爸丢失的硬币",
+	[456] = "夜宵",
+	[457] = "蛋头",
+	[458] = "肚脐",
+	[459] = "鼻窦炎",
+	[460] = "青光眼",
+	[461] = "拟寄生物",
+	[462] = "彼列之眼",
+	[463] = "硫酸",
+	[464] = "平衡符号",
+	[465] = "模拟摇杆",
+	[466] = "传染病",
+	[467] = "手指！",
+	[468] = "阴影",
+	[469] = "抑郁症",
+	[470] = "死寂宝宝",
+	[471] = "萌死戳宝宝",
+	[472] = "国王宝宝",
+	[473] = "大胖蛆",
+	[474] = "损坏的玻璃大炮",
+	[475] = "计划C",
+	[476] = "一面骰",
+	[477] = "虚空",
+	[478] = "暂停",
+	[479] = "熔炉",
+	[480] = "堆肥",
+	[481] = "数据破解",
+	[482] = "遥控器",
+	[483] = "妈咪炸弹！",
+	[484] = "等等，啥？",
+	[485] = "被掰弯的硬币",
+	[486] = "钝剃刀片",
+	[487] = "土豆削皮刀",
+	[488] = "节拍器",
+	[489] = "无限面骰",
+	[490] = "伊甸的灵魂",
+	[491] = "毒瘾宝宝",
+	[492] = "嘿，听好！",
+	[493] = "肾上腺素",
+	[494] = "雅各布天梯",
+	[495] = "断魂椒",
+	[496] = "安乐死",
+	[497] = "迷彩内裤",
+	[498] = "二元性",
+	[499] = "圣餐",
+	[500] = "袋中袋",
+	[501] = "贪婪的胃袋",
+	[502] = "大青春痘",
+	[503] = "小魔角",
+	[504] = "棕色粪块",
+	[505] = "宝可GO",
+	[506] = "背刺",
+	[507] = "尖头吸管",
+	[508] = "妈妈的剃刀",
+	[509] = "血丝眼",
+	[510] = "精神错乱",
+	[511] = "愤怒苍蝇",
+	[512] = "黑洞",
+	[513] = "派对帽",
+	[514] = "损坏的调制解调器",
+	[515] = "神秘礼物",
+	[516] = "洒水器",
+	[517] = "快速炸弹",
+	[518] = "伙伴盲盒",
+	[519] = "精神错乱宝宝",
+	[520] = "跨接电缆",
+	[521] = "代金券",
+	[522] = "念力",
+	[523] = "搬家盒",
+	[524] = "科技零",
+	[525] = "麻风病",
+	[526] = "七印",
+	[527] = "自我先生！",
+	[528] = "天使棱镜",
+	[529] = "噗！",
+	[530] = "死神名册",
+	[531] = "泪血症",
+	[532] = "食泪症",
+	[533] = "三圣颂",
+	[534] = "书包",
+	[535] = "毛毯",
+	[536] = "祭坛",
+	[537] = "呕吐虫宝宝",
+	[538] = "弹珠袋",
+	[539] = "神秘的卵",
+	[540] = "扁石",
+	[541] = "骨髓",
+	[542] = "滑肋骨",
+	[543] = "圣地大便",
+	[544] = "尖肋骨",
+	[545] = "亡者之书",
+	[546] = "爸爸的戒指",
+	[547] = "离婚协议书",
+	[548] = "颌骨",
+	[549] = "脆骨症",
+	[550] = "铲子碎片",
+	[551] = "铲子碎片",
+	[552] = "妈妈的铲子",
+	[553] = "毛霉菌病",
+	[554] = "恐怖如斯",
+	[555] = "金剃刀片",
+	[556] = "炼金硫磺",
+	[557] = "幸运饼干",
+	[558] = "眼瘤",
+	[559] = "220伏",
+	[560] = "好疼",
+	[561] = "杏仁奶",
+	[562] = "谷底石",
+	[563] = "魅彩炸弹",
+	[564] = "肥皂",
+	[565] = "嗜血小宠",
+	[566] = "捕梦网",
+	[567] = "逾越节蜡烛",
+	[568] = "神圣干预",
+	[569] = "血誓",
+	[570] = "黏土饼干",
+	[571] = "孤儿的袜子",
+	[572] = "玄秘魔眼",
+	[573] = "无瑕圣心",
+	[574] = "圣体匣",
+	[575] = "侵体蜘蛛",
+	[576] = "龌龊之心",
+	[577] = "达摩克里斯之剑",
+	[578] = "免费柠檬水",
+	[579] = "英灵剑",
+	[580] = "红钥匙",
+	[581] = "灵能苍蝇",
+	[582] = "迷幻蘑菇",
+	[583] = "罐中火箭",
+	[584] = "美德之书",
+	[585] = "白玉香膏盒",
+	[586] = "天堂阶梯",
+	[588] = "太阳",
+	[589] = "月亮",
+	[590] = "水星",
+	[591] = "金星",
+	[592] = "地球",
+	[593] = "火星",
+	[594] = "木星",
+	[595] = "土星",
+	[596] = "天王星",
+	[597] = "海王星",
+	[598] = "冥王星",
+	[599] = "巫毒娃娃头",
+	[600] = "眼药水",
+	[601] = "痛悔短祷",
+	[602] = "会员卡",
+	[603] = "电池组",
+	[604] = "妈妈的手镯",
+	[605] = "挖眼勺",
+	[606] = "邪眼裂口",
+	[607] = "脓液囊宝宝",
+	[608] = "冰冻宝宝",
+	[609] = "永恒六面骰",
+	[610] = "鸟肥笼",
+	[611] = "声带",
+	[612] = "迷失游魂",
+	[614] = "鲜血炸弹",
+	[615] = "屁球宝宝",
+	[616] = "鸟眼椒",
+	[617] = "磁石",
+	[618] = "烂番茄",
+	[619] = "长子名分",
+	[621] = "红豆汤",
+	[622] = "创世记",
+	[623] = "尖头钥匙",
+	[624] = "扩展包",
+	[625] = "超级蘑菇",
+	[626] = "菜刀碎片1",
+	[627] = "菜刀碎片2",
+	[628] = "死亡证明",
+	[629] = "机器苍蝇",
+	[631] = "切肉刀",
+	[632] = "邪眼护符",
+	[633] = "教条",
+	[634] = "炼狱恶鬼",
+	[635] = "织布魔偶",
+	[636] = "R键",
+	[637] = "强力安眠药",
+	[638] = "橡皮擦",
+	[639] = "难吃的心",
+	[640] = "灵魂之瓮",
+	[641] = "血田",
+	[642] = "玄奇驴皮",
+	[643] = "终末天启",
+	[644] = "安慰奖",
+	[645] = "小畸胎瘤",
+	[646] = "硫磺火炸弹",
+	[647] = "4.5伏特",
+	[649] = "甜甜糖梅宝",
+	[650] = "糖梅溜溜笛",
+	[651] = "伯列恒之星",
+	[652] = "冰块宝宝",
+	[653] = "驱魔护符",
+	[654] = "伪造药学博士证",
+	[655] = "幸运转盘",
+	[656] = "达摩克里斯之剑",
+	[657] = "血管炎",
+	[658] = "巨细胞",
+	[659] = "托吡卡胺",
+	[660] = "牌意解读",
+	[661] = "五胞胎",
+	[663] = "肉中刺",
+	[664] = "大胃王",
+	[665] = "嗝屁猫的眼睛",
+	[667] = "稻草人",
+	[668] = "爸爸的便条",
+	[669] = "腊肠",
+	[670] = "选择？",
+	[671] = "糖心",
+	[672] = "一磅肉",
+	[673] = "赎罪",
+	[674] = "灵魂枷锁",
+	[675] = "碎裂的宝珠",
+	[676] = "空虚之心",
+	[677] = "灵魂出窍",
+	[678] = "剖腹产",
+	[679] = "亚巴顿宝宝",
+	[680] = "水土不服症",
+	[681] = "黑洞宝宝",
+	[682] = "触手朋友",
+	[683] = "骨刺",
+	[684] = "饥饿幽魂",
+	[685] = "魂火罐",
+	[686] = "灵魂吊坠",
+	[687] = "寻友护符",
+	[688] = "内在孩童",
+	[689] = "错误王冠",
+	[690] = "肚肚软糖",
+	[691] = "十字圣球",
+	[692] = "血色羁绊",
+	[693] = "虫群",
+	[694] = "心碎",
+	[695] = "嗜血腥风",
+	[696] = "救恩",
+	[697] = "消失的胞胎",
+	[698] = "作孽双子",
+	[699] = "阿撒泻勒之怒",
+	[700] = "回声室",
+	[701] = "以撒的坟墓",
+	[702] = "复仇之魂",
+	[703] = "小以扫",
+	[704] = "狂怒！",
+	[705] = "暗仪刺刀",
+	[706] = "无底坑",
+	[707] = "晚餐",
+	[708] = "订书机",
+	[709] = "背摔！",
+	[710] = "合成宝袋",
+	[711] = "生死逆转",
+	[712] = "所罗门魔典",
+	[713] = "圣血吸管",
+	[714] = "召回",
+	[715] = "保留",
+	[716] = "店主的胯袋",
+	[717] = "店主的亲友",
+	[719] = "店主的盒子",
+	[720] = "百宝罐",
+	[721] = "错误技",
+	[722] = "孤魂铁索",
+	[723] = "计数二十面骰",
+	[724] = "高凝血",
+	[725] = "大肠激躁症",
+	[726] = "咯血症",
+	[727] = "幽灵炸弹",
+	[728] = "格罗",
+	[729] = "飞头攻击",
+	[730] = "玻璃眼",
+	[731] = "麦粒肿",
+	[732] = "妈妈的戒指",
+}
+
+local ZH_TRINKET_NAMES = {
+	[1] = "被吞下的硬币",
+	[2] = "石化大便",
+	[3] = "7号电池",
+	[4] = "损坏的遥控器",
+	[5] = "紫心奖章",
+	[6] = "断掉的磁铁",
+	[7] = "念珠段",
+	[8] = "游戏卡带",
+	[9] = "波动虫",
+	[10] = "扭扭虫",
+	[11] = "环形虫",
+	[12] = "扁形虫",
+	[13] = "商店积分",
+	[14] = "老茧",
+	[15] = "幸运石",
+	[16] = "妈妈的脚趾甲",
+	[17] = "黑色口红",
+	[18] = "圣经小册",
+	[19] = "回形针",
+	[20] = "猴爪",
+	[21] = "神秘纸片",
+	[22] = "恶魔的尾巴",
+	[23] = "寻人启事",
+	[24] = "屁股硬币",
+	[25] = "神秘糖果",
+	[26] = "钩形虫",
+	[27] = "鞭形虫",
+	[28] = "碎安卡十字",
+	[29] = "鱼头",
+	[30] = "角膜炎",
+	[31] = "图钉",
+	[32] = "裸盖蘑菇",
+	[33] = "脐带",
+	[34] = "小孩的心脏",
+	[35] = "弯羊角",
+	[36] = "生锈的钥匙",
+	[37] = "山羊蹄",
+	[38] = "妈妈的珍珠",
+	[39] = "癌症",
+	[40] = "红补丁",
+	[41] = "火柴棍",
+	[42] = "幸运脚趾",
+	[43] = "诅咒的头骨",
+	[44] = "保险瓶盖",
+	[45] = "黑桃A",
+	[46] = "以撒的叉子",
+	[48] = "遗失的书页",
+	[49] = "染血硬币",
+	[50] = "焦灼硬币",
+	[51] = "扁平硬币",
+	[52] = "假币",
+	[53] = "血虱",
+	[54] = "以撒的头",
+	[55] = "抹大拉的信仰",
+	[56] = "犹大的舌头",
+	[57] = "???的灵魂",
+	[58] = "参孙的发髻",
+	[59] = "该隐的眼睛",
+	[60] = "夏娃的鸟爪",
+	[61] = "左断手",
+	[62] = "闪亮岩石",
+	[63] = "安全剪刀",
+	[64] = "彩虹虫",
+	[65] = "长条虫",
+	[66] = "懒懒虫",
+	[67] = "碎裂六面骰",
+	[68] = "超级磁铁",
+	[69] = "褪色的全家福",
+	[70] = "虱子",
+	[71] = "鲍勃的膀胱",
+	[72] = "钮扣电池",
+	[73] = "雷管",
+	[74] = "饰钉定位器",
+	[75] = "错误",
+	[76] = "筹码",
+	[77] = "水疱",
+	[78] = "秒针",
+	[79] = "无名无尽",
+	[80] = "黑色羽毛",
+	[81] = "盲目的怒火",
+	[82] = "黄金马蹄铁",
+	[83] = "商店钥匙",
+	[84] = "贪婪的肋骨",
+	[85] = "业报",
+	[86] = "小幼虫",
+	[87] = "妈妈的吊坠",
+	[88] = "不！",
+	[89] = "儿童栓绳",
+	[90] = "棕色雷管",
+	[91] = "胎粪",
+	[92] = "碎裂的王冠",
+	[93] = "用过的尿布",
+	[94] = "鱼尾",
+	[95] = "黑牙",
+	[96] = "衔尾虫",
+	[97] = "扁桃体",
+	[98] = "鼻涕泡",
+	[99] = "超级弹球",
+	[100] = "亮灯泡",
+	[101] = "暗灯泡",
+	[102] = "塔罗牌残片",
+	[103] = "等号！",
+	[104] = "许愿骨",
+	[105] = "午餐袋",
+	[106] = "丢失的瓶塞",
+	[107] = "乌鸦的心",
+	[108] = "核桃",
+	[109] = "胶带",
+	[110] = "银币",
+	[111] = "染血王冠",
+	[112] = "充钱游戏",
+	[113] = "战争蝗虫",
+	[114] = "瘟疫蝗虫",
+	[115] = "饥荒蝗虫",
+	[116] = "死亡蝗虫",
+	[117] = "征服蝗虫",
+	[118] = "蝙蝠翅膀",
+	[119] = "干细胞",
+	[120] = "发夹",
+	[121] = "木十字架",
+	[122] = "黄油！",
+	[123] = "银丝羽毛",
+	[124] = "门挡",
+	[125] = "扩接电线",
+	[126] = "腐烂硬币",
+	[127] = "儿童弯勺",
+	[128] = "指骨",
+	[129] = "崩掉牙",
+	[130] = "嚼烂的笔",
+	[131] = "神圣硬币",
+	[132] = "损坏的注射器",
+	[133] = "短引线",
+	[134] = "巨豆",
+	[135] = "打火机",
+	[136] = "损坏的挂锁",
+	[137] = "勿忘草",
+	[138] = "'M",
+	[139] = "泪滴护符",
+	[140] = "所多玛之果",
+	[141] = "失落摇篮曲",
+	[142] = "伯大尼的信仰",
+	[143] = "老旧电容",
+	[144] = "脑形虫",
+	[145] = "满分考卷",
+	[146] = "恶魔王冠",
+	[147] = "充能硬币",
+	[148] = "友谊项链",
+	[149] = "紧急按钮",
+	[150] = "蓝钥匙",
+	[151] = "扁锉",
+	[152] = "望远镜片",
+	[153] = "妈妈的发髻",
+	[154] = "骰子袋",
+	[155] = "神圣王冠",
+	[156] = "母亲的吻",
+	[157] = "扑克牌残片",
+	[158] = "破损的口袋",
+	[159] = "镀金钥匙",
+	[160] = "幸运袋",
+	[161] = "邪恶王冠",
+	[162] = "阿撒泻勒的残角",
+	[163] = "粪蛋",
+	[164] = "火药圈",
+	[165] = "滚啊！",
+	[166] = "塑型黏土",
+	[167] = "抛光骨头",
+	[168] = "空壳心",
+	[169] = "儿童涂鸦",
+	[170] = "水晶钥匙",
+	[171] = "店主的协议",
+	[172] = "诅咒硬币",
+	[173] = "你的灵魂",
+	[174] = "数字冰箱贴",
+	[175] = "奇怪的钥匙",
+	[176] = "小血团",
+	[177] = "纹身贴",
+	[178] = "被吞下的M80鞭炮",
+	[179] = "赛车遥控器",
+	[180] = "复得游魂",
+	[181] = "扩展电路板",
+	[182] = "伯大尼的精华",
+	[183] = "双胞胎",
+	[184] = "领养协议书",
+	[185] = "蟋蟀腿",
+	[186] = "亚玻伦的挚友",
+	[187] = "碎掉的眼镜",
+	[188] = "冰块",
+	[189] = "巴风特之印",
+}
+
+local function eidItemName(id)
+	if not (EID and EID.descriptions) then
+		return nil
+	end
+	local langs = {
+		EID.Config and EID.Config.Language,
+		"zh_cn",
+		"en_us",
+	}
+	for _, lang in ipairs(langs) do
+		if lang and EID.descriptions[lang] and EID.descriptions[lang].collectibles then
+			local entry = EID.descriptions[lang].collectibles[id]
+			local name = type(entry) == "table" and (entry[2] or entry[1]) or entry
+			if type(name) == "string" and name ~= "" and name:sub(1, 1) ~= "#" then
+				return name
+			end
+		end
+	end
+	return nil
+end
+
+local function itemName(id)
+	local name = ZH_ITEM_NAMES[id] or eidItemName(id)
+	if name then
+		return name
+	end
+
+	pcall(function()
+		local cfg = Isaac.GetItemConfig():GetCollectible(id)
+		if cfg and cfg.Name and cfg.Name ~= "" then
+			name = cfg.Name
+		end
+	end)
+
+	return name or ("道具" .. tostring(id))
+end
+
+local function eidTrinketName(id)
+	if not (EID and EID.descriptions) then
+		return nil
+	end
+	local langs = { EID.Config and EID.Config.Language, "zh_cn", "en_us" }
+	for _, lang in ipairs(langs) do
+		if lang and EID.descriptions[lang] and EID.descriptions[lang].trinkets then
+			local entry = EID.descriptions[lang].trinkets[id]
+			local name = type(entry) == "table" and (entry[2] or entry[1]) or entry
+			if type(name) == "string" and name ~= "" and name:sub(1, 1) ~= "#" then
+				return name
+			end
+		end
+	end
+	return nil
+end
+
+local function trinketName(id)
+	local name = ZH_TRINKET_NAMES[id] or eidTrinketName(id)
+	if name then
+		return name
+	end
+	pcall(function()
+		local cfg = Isaac.GetItemConfig():GetTrinket(id)
+		if cfg and cfg.Name and cfg.Name ~= "" then
+			name = cfg.Name
+		end
+	end)
+	return name or ("饰品" .. tostring(id))
+end
+
+local function addTrinket(id)
+	if not run or not id or id < 0 then
+		return
+	end
+	for _, entry in ipairs(run.trinkets or {}) do
+		if entry.id == id then
+			return
+		end
+	end
+	run.trinkets = run.trinkets or {}
+	run.trinkets[#run.trinkets + 1] = { id = id, name = trinketName(id) }
+end
+
+local function addItem(id)
+	if not run or not id or id <= 0 then
+		return
+	end
+	for _, entry in ipairs(run.items) do
+		if entry.id == id then
+			entry.count = (entry.count or 1) + 1
+			return
+		end
+	end
+
+	local quality, kind = 0, 0
+	pcall(function()
+		local cfg = Isaac.GetItemConfig():GetCollectible(id)
+		quality = cfg.Quality or 0
+		kind = cfg.Type or 0
+	end)
+	run.items[#run.items + 1] = { id = id, name = itemName(id), count = 1,
+		quality = quality, kind = kind }
+end
+
+-- Boss 中文名。键是 entities2.xml 的 name 属性（#TOKEN 形式的本地化键），
+-- 与 BOSS_ID_TOKENS 配合使用。
+-- 译名来源：灰机 wiki「头目」页面给出的实体编号（如 实体/79#79.2.0）与
+-- entities2.xml 的 (id, variant) 一一对齐，再换算成 bossID，不是按列表位置猜的。
+local BOSS_NAMES = {
+	["#MONSTRO"] = "萌死戳",
+	["#LARRY_JR"] = "拉里子虫",
+	["#FAMINE"] = "饥荒骑士",
+	["#THE_DUKE_OF_FLIES"] = "苍蝇公爵",
+	["#GEMINI"] = "连体双子",
+	["#STEVEN"] = "史蒂文",
+	["#GURGLING_BOSS"] = "肉山幼崽头目",
+	["#TURDLING"] = "粪山幼崽",
+	["#DINGLE"] = "坨坨",
+	["#DANGLE"] = "滑坨坨",
+	["#LITTLE_HORN"] = "小角恶魔",
+	["#RAG_MAN"] = "绷带人",
+	["#BABY_PLUM"] = "糖梅宝宝",
+	["#PIN"] = "钉头虫",
+	["#THE_BLIGHTED_OVUM"] = "凋零双子",
+	["#WIDOW"] = "灰寡妇蛛",
+	["#HAUNT"] = "大恶灵",
+	["#WORMWOOD"] = "茵陈",
+	["#LIL_BLUB"] = "小水泡",
+	["#RAINMAKER"] = "造雨人",
+	["#MIN_MIN"] = "冥明火灵",
+	["#CLOG"] = "拦路屎",
+	["#COLOSTOMIA"] = "结肠造口袋",
+	["#TURDLET"] = "虫形大便",
+	["#CHUB"] = "胖蛆",
+	["#CHAD"] = "查德",
+	["#GURDY"] = "肉山",
+	["#THE_FRAIL"] = "脆皮虫",
+	["#PESTILENCE"] = "瘟疫骑士",
+	["#PEEP"] = "嘘嘘怪",
+	["#FISTULA"] = "瘘管团",
+	["#GURDY_JR"] = "小肉山",
+	["#MEGA_MAW"] = "超级大嘴头",
+	["#MEGA_FATTY"] = "超级肥仔",
+	["#DARK_ONE"] = "黑暗恶魔",
+	["#THE_STAIN"] = "血痕畸胎",
+	["#THE_FORSAKEN"] = "被遗弃者",
+	["#RAG_MEGA"] = "超级绷带人",
+	["#BIG_HORN"] = "巨角恶魔",
+	["#BUMBINO"] = "大乞丐宝",
+	["#THE_HOLLOW"] = "空心虫",
+	["#THE_CARRION_QUEEN"] = "腐蛆女王",
+	["#THE_HUSK"] = "尸壳",
+	["#THE_WRETCHED"] = "伤痕寡妇蛛",
+	["#POLYCEPHALUS"] = "多头畸胎",
+	["#TUFF_TWIN"] = "灰岩子虫",
+	["#REAP_CREEP"] = "裂面爬墙蛛",
+	["#HORNFEL"] = "岩角恶魔",
+	["#GREAT_GIDEON"] = "大基甸",
+	["#THE_SHELL"] = "枯壳虫",
+	["#THE_PILE"] = "骨堆畸胎",
+	["#SINGE"] = "焦皮小子",
+	["#CLUTCH"] = "附身邪鬼",
+	["#MONSTRO_II"] = "萌死戳II",
+	["#GISH"] = "吉什",
+	["#WAR"] = "战争骑士",
+	["#LOKI"] = "洛基",
+	["#THE_GATE"] = "守门骷髅",
+	["#THE_CAGE"] = "大肥笼",
+	["#THE_ADVERSARY"] = "敌手",
+	["#BROWNIE"] = "布朗尼",
+	["#SISTERS_VIS"] = "开膛姐妹",
+	["#THE_BLOAT"] = "充血怪",
+	["#MASK_OF_INFAMY"] = "耻辱假面",
+	["#SIREN"] = "塞壬",
+	["#THE_HERETIC"] = "大异端",
+	["#THE_VISAGE"] = "锁链假面",
+	["#HORNY_BOYS"] = "魔角兄弟",
+	["#MOM"] = "妈妈",
+	["#MOMS_HEART"] = "妈妈的心脏",
+	["#SCOLEX"] = "头节虫",
+	["#TERATOMA"] = "畸胎瘤",
+	["#MR_FRED"] = "大弗莱德",
+	["#BLASTOCYST"] = "囊胚",
+	["#DADDY_LONG_LEGS"] = "长腿蛛父",
+	["#LOKII"] = "分身洛基",
+	["#MAMA_GURDY"] = "母体肉山",
+	["#TRIACHNID"] = "三腿蜘蛛",
+	["#THE_MATRIARCH"] = "胖蛆族母",
+	["#DEATH"] = "死亡骑士",
+	["#CONQUEST"] = "征服骑士",
+	["#IT_LIVES"] = "它还活着",
+	["#THE_SCOURGE"] = "鞭刃怪",
+	["#CHIMERA"] = "嵌体怪",
+	["#ROTGUT"] = "腐脏巨面",
+	["#RAGLICH"] = "绷带巫妖",
+	["Great Gideon (defeated)"] = "大基甸",
+	["#MOTHER"] = "母亲",
+	["#BLUEBABY"] = "???",
+	["#HUSH"] = "死寂",
+	["#SATAN"] = "撒但",
+	["#ISAAC"] = "以撒",
+	["#THE_LAMB"] = "羔羊",
+	["#DELIRIUM"] = "精神错乱",
+	["#DOGMA"] = "教条",
+	["#THE_BEAST"] = "祸兽",
+	["#MEGA_SATAN"] = "超级撒但",
+	["#ULTRA_GREED"] = "究极贪婪",
+	["#ULTRA_GREEDIER"] = "究极大贪婪",
+	["#HEADLESS_HORSEMAN"] = "无头骑士",
+	["#THE_FALLEN"] = "堕落恶魔",
+	["#URIEL"] = "乌列",
+	["#GABRIEL"] = "加百列",
+	["#KRAMPUS"] = "坎普斯",
+	["#ENVY"] = "嫉妒",
+	["#GLUTTONY"] = "暴食",
+	["#GREED"] = "贪婪",
+	["#LUST"] = "色欲",
+	["#PRIDE"] = "傲慢",
+	["#SLOTH"] = "懒惰",
+	["#WRATH"] = "暴怒",
+}
+
+
+-- 楼层中文名（名字与编号依据灰机 wiki「控制台/变量表/stage」）
+-- 键是 BackdropType 枚举值，和 isaac-typescript-definitions 里的 BackdropType 一致。
+local BACKDROP_NAMES = {
+	[1] = "地下室", [2] = "地窖", [3] = "燃烧地下室",
+	[4] = "洞穴", [5] = "墓穴", [6] = "淹水洞穴",
+	[7] = "深牢", [8] = "坟场", [9] = "阴湿深牢",
+	[10] = "子宫", [11] = "血宫", [12] = "结痂子宫",
+	[13] = "???", [14] = "阴间", [15] = "教堂",
+	[16] = "暗室", [17] = "玩具箱", [18] = "超级撒但",
+	[31] = "下水道", [32] = "矿洞", [33] = "陵墓", [34] = "尸宫",
+	[40] = "陵墓", [41] = "陵墓", [42] = "陵墓",
+	[43] = "尸宫", [44] = "尸宫",
+	[45] = "污水井", [46] = "灰坑", [47] = "炼狱", [48] = "死域",
+}
+
+-- 只有"整层地板"类背景才算路线节点；图书馆/商店/隐藏房这些是房间背景，
+-- 拿它们当楼层会把路线写成"地下室1>图书馆1>商店1"。
+local FLOOR_BACKDROPS = {}
+for id in pairs(BACKDROP_NAMES) do
+	FLOOR_BACKDROPS[id] = true
+end
+
+-- 当前房间所属楼层的背景。
+-- ① API 里没有 Level:GetBackdropType()，背景类型只能从 Room 上取；
+-- ② 恶魔房/献祭房/隐藏房会带自己的背景（阴间、暗室…），拿它们当楼层会把
+--    路线写成「地窖1 › 阴间1 › 地窖1」，所以只在普通房/头目房采样。
+local function roomBackdrop()
+	local backdrop = 0
+	pcall(function()
+		local room = Game():GetRoom()
+		if room then
+			local kind = room:GetType()
+			if kind == RoomType.ROOM_DEFAULT or kind == RoomType.ROOM_BOSS then
+				backdrop = room:GetBackdropType()
+			end
+		end
+	end)
+	if type(backdrop) ~= "number" or not FLOOR_BACKDROPS[backdrop] then
+		return nil
+	end
+	return backdrop
+end
+
+local function floorName()
+	local backdrop = roomBackdrop()
+	return backdrop and BACKDROP_NAMES[backdrop] or nil
+end
+
+-- 层号直接用 LevelStage 的序号（1–8）；9 之后是特殊层，不加数字
+local function stageNo(stage)
+	if stage >= 1 and stage <= 8 then
+		return tostring(stage)
+	end
+	return ""
+end
+
+function pushRoute()
+	-- 每层只在「切层后的第一间普通房」采一次样：
+	-- 逐帧读背景会被恶魔房/献祭房/切层瞬间的临时背景带跑，路线就会
+	-- 写成「地窖1 › 阴间1 › 地窖1」。
+	if not run or not run._needFloor then return end
+	if (run._floorDelay or 0) > 0 then
+		run._floorDelay = run._floorDelay - 1
+		return
+	end
+
+	local stage = 0
+	pcall(function()
+		stage = Game():GetLevel():GetStage()
+	end)
+	local name = floorName()
+	if not name then return end          -- 还没进普通房，下一帧再看
+
+	run.route = run.route or {}
+	run.route[#run.route + 1] = name .. stageNo(stage)
+	run._needFloor = false
+	run._floorDelay = 0
+end
+
+-- bossID -> entities2.xml 的 name（本地化 key）。Entity:GetBossID() 与 Room:GetBossID()
+-- 返回的都是这个 bossID，用它查表最可靠（实体 Type 与 bossID 不是一回事）。
+local BOSS_ID_TOKENS = {
+	[1] = "#MONSTRO",
+	[2] = "#LARRY_JR",
+	[3] = "#CHUB",
+	[4] = "#GURDY",
+	[5] = "#MONSTRO_II",
+	[6] = "#MOM",
+	[7] = "#SCOLEX",
+	[8] = "#MOMS_HEART",
+	[9] = "#FAMINE",
+	[10] = "#PESTILENCE",
+	[11] = "#WAR",
+	[12] = "#DEATH",
+	[13] = "#THE_DUKE_OF_FLIES",
+	[14] = "#PEEP",
+	[15] = "#LOKI",
+	[16] = "#BLASTOCYST",
+	[17] = "#GEMINI",
+	[18] = "#FISTULA",
+	[19] = "#GISH",
+	[20] = "#STEVEN",
+	[21] = "#CHAD",
+	[22] = "#HEADLESS_HORSEMAN",
+	[23] = "#THE_FALLEN",
+	[24] = "#SATAN",
+	[25] = "#IT_LIVES",
+	[26] = "#THE_HOLLOW",
+	[27] = "#THE_CARRION_QUEEN",
+	[28] = "#GURDY_JR",
+	[29] = "#THE_HUSK",
+	[30] = "#THE_BLOAT",
+	[31] = "#LOKII",
+	[32] = "#THE_BLIGHTED_OVUM",
+	[33] = "#TERATOMA",
+	[34] = "#WIDOW",
+	[35] = "#MASK_OF_INFAMY",
+	[36] = "#THE_WRETCHED",
+	[37] = "#PIN",
+	[38] = "#CONQUEST",
+	[39] = "#ISAAC",
+	[40] = "#BLUEBABY",
+	[41] = "#DADDY_LONG_LEGS",
+	[42] = "#TRIACHNID",
+	[43] = "#HAUNT",
+	[44] = "#DINGLE",
+	[45] = "#MEGA_MAW",
+	[46] = "#THE_GATE",
+	[47] = "#MEGA_FATTY",
+	[48] = "#THE_CAGE",
+	[49] = "#MAMA_GURDY",
+	[50] = "#DARK_ONE",
+	[51] = "#THE_ADVERSARY",
+	[52] = "#POLYCEPHALUS",
+	[53] = "#MR_FRED",
+	[54] = "#THE_LAMB",
+	[55] = "#MEGA_SATAN",
+	[56] = "#GURGLING_BOSS",
+	[57] = "#THE_STAIN",
+	[58] = "#BROWNIE",
+	[59] = "#THE_FORSAKEN",
+	[60] = "#LITTLE_HORN",
+	[61] = "#RAG_MAN",
+	[62] = "#ULTRA_GREED",
+	[63] = "#HUSH",
+	[64] = "#DANGLE",
+	[65] = "#TURDLING",
+	[66] = "#THE_FRAIL",
+	[67] = "#RAG_MEGA",
+	[68] = "#SISTERS_VIS",
+	[69] = "#BIG_HORN",
+	[70] = "#DELIRIUM",
+	[71] = "#ULTRA_GREEDIER",
+	[72] = "#THE_MATRIARCH",
+	[73] = "#THE_PILE",
+	[74] = "#REAP_CREEP",
+	[75] = "#LIL_BLUB",
+	[76] = "#WORMWOOD",
+	[77] = "#RAINMAKER",
+	[78] = "#THE_VISAGE",
+	[79] = "#SIREN",
+	[80] = "#TUFF_TWIN",
+	[81] = "#THE_HERETIC",
+	[82] = "#HORNFEL",
+	[83] = "#GREAT_GIDEON",
+	[84] = "#BABY_PLUM",
+	[85] = "#THE_SCOURGE",
+	[86] = "#CHIMERA",
+	[87] = "#ROTGUT",
+	[88] = "#MOTHER",
+	[91] = "#MIN_MIN",
+	[92] = "#CLOG",
+	[93] = "#SINGE",
+	[94] = "#BUMBINO",
+	[95] = "#COLOSTOMIA",
+	[96] = "#THE_SHELL",
+	[97] = "#TURDLET",
+	[98] = "#RAGLICH",
+	[99] = "#DOGMA",
+	[100] = "#THE_BEAST",
+	[101] = "#HORNY_BOYS",
+	[102] = "#CLUTCH",
+	[110] = "Great Gideon (defeated)",
+}
+
+-- Entity:GetName() 在 API 里不存在（老版本靠它取名，所以永远拿到空），
+-- 名字只能走 EntityConfig。中文环境返回的就是游戏内译名。
+local function entityConfigName(kind, variant)
+	if not kind or kind <= 0 then
+		return nil
+	end
+	local ok, name = pcall(function()
+		local cfg = EntityConfig.GetEntity(kind, variant or 0, 0)
+		if cfg then
+			return cfg:GetName()
+		end
+	end)
+	if ok and type(name) == "string" and name ~= "" then
+		return name
+	end
+	return nil
+end
+
+-- 未收录的 token：#BIG_HORN -> Big Horn
+local function prettyToken(token)
+	local plain = tostring(token or ""):gsub("^#", ""):gsub("_", " ")
+	plain = plain:gsub("(%a)(%w*)", function(a, b) return a:upper() .. b:lower() end)
+	return plain
+end
+
+local function bossName(token)
+	if type(token) ~= "string" or token == "" then
+		return "未知Boss"
+	end
+	return BOSS_NAMES[token] or prettyToken(token)
+end
+
+-- bossID 优先（表里是手写中文名），查不到再问引擎要游戏内译名
+local bossLabelCache = {}
+
+local function bossLabelById(bid, kind, variant)
+	bid = tonumber(bid) or 0
+	local key = bid .. ":" .. tostring(kind or 0) .. ":" .. tostring(variant or 0)
+	if bossLabelCache[key] then
+		return bossLabelCache[key]
+	end
+	local token = BOSS_ID_TOKENS[bid]
+	local localized = entityConfigName(kind, variant)
+	local label
+	if token then
+		if BOSS_NAMES[token] then
+			label = BOSS_NAMES[token]
+		elseif localized and localized:sub(1, 1) ~= "#" then
+			label = localized
+		else
+			label = prettyToken(token)
+		end
+	elseif localized then
+		if localized:sub(1, 1) == "#" then
+			label = prettyToken(localized)
+		else
+			label = localized
+		end
+	else
+		label = "Boss" .. tostring(bid)
+	end
+	if token and not BOSS_NAMES[token] then
+		Isaac.DebugString(string.format("[RunArchive] boss without zh: %s (type=%s variant=%s)",
+			tostring(token), tostring(kind), tostring(variant)))
+	end
+	bossLabelCache[key] = label
+	return label
+end
+
+-- label 形如 "名字@01:23@类型@秒"
+local function bossLabelName(label)
+	return tostring(label or ""):match("^([^@]*)") or ""
+end
+
+local function addBoss(label)
+	if not run then
+		return
+	end
+	run.bosses = run.bosses or {}
+	local name = bossLabelName(label)
+	for _, existing in ipairs(run.bosses) do
+		if bossLabelName(existing) == name then
+			return
+		end
+	end
+	run.bosses[#run.bosses + 1] = label
+end
+
+-- 道具/饰品：碰撞不等于真的拿到（商店买不起、空台座都会触发碰撞）。
+-- 更关键的是引擎有 item queue：碰撞那帧只会 "item taken without exchange"，
+-- 真正 Adding collectible 要等 queue flush（可能拖到下一次切房），
+-- 所以不能在下一帧就下结论，要给一个窗口，拿到就记、超时才丢。
+local PICKUP_TIMEOUT = 600   -- 帧（约 10 秒）
+
+local pendingPickups = {}
+
+local function pickupAcquired(player, p)
+	if p.kind == "item" then
+		local okHas, has = pcall(function() return player:HasCollectible(p.id) end)
+		if okHas and has == true and not p.had then
+			return true
+		end
+		local okNum, num = pcall(function() return player:GetCollectibleNum(p.id) end)
+		if okNum and type(num) == "number" and num > p.before then
+			return true
+		end
+		return false
+	end
+	local okHas, has = pcall(function() return player:HasTrinket(p.id) end)
+	return (okHas and has == true and not p.had) == true
+end
+
+local function flushPickups()
+	if #pendingPickups == 0 then
+		return
+	end
+	if not run then
+		-- 本局已结算，队列作废
+		pendingPickups = {}
+		return
+	end
+	local player = Isaac.GetPlayer(0)
+	if not player then
+		return
+	end
+	local frame = Isaac.GetFrameCount()
+	for i = #pendingPickups, 1, -1 do
+		local p = pendingPickups[i]
+		local ok, got = pcall(pickupAcquired, player, p)
+		if ok and got then
+			if p.kind == "item" then
+				addItem(p.id)
+			else
+				addTrinket(p.id)
+			end
+			table.remove(pendingPickups, i)
+		elseif frame > p.deadline then
+			Isaac.DebugString(string.format("[RunArchive] pickup %s %d not acquired, dropped",
+				tostring(p.kind), p.id))
+			table.remove(pendingPickups, i)
+		end
+	end
+end
+
+mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collider)
+	if not run or not state.enabled then
+		return nil
+	end
+	local player = collider and collider:ToPlayer()
+	if not player then
+		return nil
+	end
+	local variant = pickup.Variant
+	local id = tonumber(pickup.SubType) or 0
+	if id <= 0 then
+		return nil                      -- 空台座（拿完以后还会一直撞），忽略
+	end
+
+	local kind
+	if variant == PickupVariant.PICKUP_COLLECTIBLE then
+		kind = "item"
+	elseif variant == PickupVariant.PICKUP_TRINKET then
+		kind = "trinket"
+	else
+		return nil
+	end
+
+	-- 同一件东西连着撞好几帧，只在第一次登记
+	for _, queued in ipairs(pendingPickups) do
+		if queued.kind == kind and queued.id == id then
+			return nil
+		end
+	end
+
+	local before, had = 0, false
+	pcall(function()
+		if kind == "item" then
+			before = player:GetCollectibleNum(id) or 0
+			had = player:HasCollectible(id) == true
+		else
+			had = player:HasTrinket(id) == true
+		end
+	end)
+
+	pendingPickups[#pendingPickups + 1] = {
+		kind = kind, id = id,
+		before = tonumber(before) or 0, had = had == true,
+		deadline = Isaac.GetFrameCount() + PICKUP_TIMEOUT,
+	}
+	return nil
+end)
+
+-- Boss：房间清空才算击败。名字只能靠 bossID —— Entity:GetName() 不存在。
+-- pending.armed 用来区分「真打了 Boss 的房间」和「回头路过的空 Boss 房」。
+local function scanBosses(pending)
+	pending.seen = pending.seen or {}
+	local found = pending.seen
+	local okList, entities = pcall(Isaac.GetRoomEntities)
+	if not okList or type(entities) ~= "table" then
+		return
+	end
+	for _, entity in ipairs(entities) do
+		local isBoss = false
+		pcall(function() isBoss = entity:IsBoss() end)
+		if isBoss then
+			pending.armed = true
+			local bid = 0
+			local okId, id = pcall(function() return entity:GetBossID() end)
+			if okId then
+				bid = tonumber(id) or 0
+			end
+			local kind = tonumber(entity.Type) or 0
+			local label = bossLabelById(bid, kind, tonumber(entity.Variant) or 0)
+			if label and not found[label] then
+				found[label] = true
+				pending.names[#pending.names + 1] = label
+				pending.kind = pending.kind or kind
+			end
+		end
+	end
+end
+
+mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
+	flushPickups()
+	if not run or not state.enabled then
+		return
+	end
+	local room = Game():GetRoom()
+	if not room then
+		return
+	end
+	if room:GetType() ~= RoomType.ROOM_BOSS then
+		run.pendingBoss = nil
+		return
+	end
+
+	local pending = run.pendingBoss
+	if not pending then
+		pending = { names = {}, seen = {}, kind = nil, armed = false, enteredMs = Isaac.GetTime() }
+		run.pendingBoss = pending
+	end
+
+	scanBosses(pending)
+
+	if not room:IsClear() then
+		pending.armed = true
+		return
+	end
+
+	run.pendingBoss = nil
+	if not pending.armed then
+		return
+	end
+
+	if #pending.names == 0 then
+		-- 兜底：房间自己的 bossID（含双 Boss 房的第二个）
+		local ids = {}
+		local okA, a = pcall(function() return room:GetBossID() end)
+		a = tonumber(a)
+		if okA and a and a > 0 then ids[#ids + 1] = a end
+		local okB, b = pcall(function() return room:GetSecondBossID() end)
+		b = tonumber(b)
+		if okB and b and b > 0 then ids[#ids + 1] = b end
+		for _, bid in ipairs(ids) do
+			local label = bossLabelById(bid, 0, 0)
+			if label then
+				pending.names[#pending.names + 1] = label
+			end
+		end
+	end
+
+	local ms = math.max(0, Isaac.GetTime() - (pending.enteredMs or Isaac.GetTime()))
+	local clock = string.format("%02d:%02d", math.floor(ms / 60000), math.floor(ms / 1000) % 60)
+	local name = (#pending.names > 0) and table.concat(pending.names, "+") or "未知Boss"
+	addBoss(string.format("%s@%s@%d@%d", name, clock, pending.kind or 0, math.floor(ms / 1000)))
+end)
+
+mod:AddCallback(ModCallbacks.MC_POST_NEW_LEVEL, function()
+	-- 切层瞬间楼层还没加载好，这里只打标记，真正的采样在 POST_UPDATE
+	if run then
+		run._needFloor = true
+		run._floorDelay = 10
+	end
+end)
+
+mod:AddCallback(ModCallbacks.MC_POST_GAME_STARTED, function()
+	refreshEnabled()
+	if not state.enabled then
+		run = nil
+		return
+	end
+	beginRun()
+end)
+
+-- ==================== 死亡原因 ====================
+-- Entity 没有 GetName()，名字只能走 EntityConfig。这里记最后一次伤害来源的
+-- 原始字段（不留实体引用，避免句柄失效），结算时再翻成人话。
+mod:AddCallback(ModCallbacks.MC_ENTITY_TAKE_DMG, function(_, entity, amount, flags, source, countdown)
+	if not run or not state.enabled then
+		return nil
+	end
+	if not entity or not amount or amount <= 0 then
+		return nil
+	end
+	local player = entity:ToPlayer()
+	if not player then
+		return nil
+	end
+
+	local st, sv, sid = 0, 0, 0
+	if source then
+		st = tonumber(source.Type) or 0
+		sv = tonumber(source.Variant) or 0
+		local srcEntity = source.Entity
+		if srcEntity then
+			-- 被泪弹/弹幕打死时，真正动手的是 SpawnerEntity，不然只能记成"敌方弹幕"
+			pcall(function()
+				local spawner = srcEntity.SpawnerEntity
+				if spawner then
+					srcEntity = spawner
+					st = tonumber(spawner.Type) or st
+					sv = tonumber(spawner.Variant) or sv
+				end
+			end)
+			local okBid, bid = pcall(function() return srcEntity:GetBossID() end)
+			if okBid and tonumber(bid) and tonumber(bid) > 0 then
+				sid = tonumber(bid)
+			end
+		end
+	end
+	run.lastHit = { type = st, variant = sv, bossId = sid }
+	return nil
+end)
+
+-- 常见"环境"死因（EntityConfig 不可用时唯一能用的名字来源）
+local HAZARD_NAMES = {
+	[0] = "陷阱 / 环境",
+	[2] = "敌方泪弹",      -- TEAR
+	[9] = "敌方弹幕",      -- PROJECTILE
+	[1000] = "环境特效",   -- EFFECT：火焰、岩浆、电流、地刺
+	[33] = "火焰",         -- FIREPLACE
+	[4] = "炸弹",          -- BOMB
+	[7] = "激光",          -- LASER
+	[240] = "怪液",        -- WALL_CREEP
+	[241] = "怪液",        -- RAGE_CREEP
+	[242] = "怪液",        -- BLIND_CREEP
+}
+
+local function killerLabel()
+	local hit = run and run.lastHit
+	if not hit then
+		return ""
+	end
+	local kind = tonumber(hit.type) or 0
+
+	-- Boss/精英：直接给中文名
+	if (hit.bossId or 0) > 0 then
+		local token = BOSS_ID_TOKENS[hit.bossId]
+		if token and BOSS_NAMES[token] then
+			return BOSS_NAMES[token]
+		end
+		local localized = entityConfigName(kind, hit.variant)
+		if localized then
+			return (localized:sub(1, 1) == "#") and prettyToken(localized) or localized
+		end
+		return token and prettyToken(token) or "Boss"
+	end
+
+	if kind == 0 then
+		return "陷阱 / 环境"
+	end
+
+	-- EntityConfig 在没装 Repentogon 时不存在，只能靠类型表
+	if HAZARD_NAMES[kind] then
+		return HAZARD_NAMES[kind]
+	end
+	local localized = entityConfigName(kind, hit.variant)
+	if localized then
+		local plain = (localized:sub(1, 1) == "#") and prettyToken(localized) or localized
+		if plain ~= "" then
+			return plain
+		end
+	end
+	Isaac.DebugString(string.format("[RunArchive] killer unnamed: type=%s variant=%s",
+		tostring(kind), tostring(hit.variant)))
+	return "敌人"
+end
+
+local function finalizeRun(result)
+	if not run or not state.enabled then
+		return
+	end
+
+	local won = result == "胜利"
+	pushRoute()
+	local player = Isaac.GetPlayer(0)
+	run.result = result
+	-- 死亡原因只在本局真的结束时记；胜利/中断留空
+	run.killer = won and "" or killerLabel()
+
+	-- 饰品：活着的按身上的两格；死亡时饰品已掉落，退回到本局最后佩戴的 2 个
+	local live = {}
+	if player then
+		for slot = 0, 1 do
+			local ok, trinket = pcall(function()
+				return player:GetTrinket(slot)
+			end)
+			if ok and trinket and trinket > 0 then
+				live[#live + 1] = { id = trinket, name = trinketName(trinket) }
+			end
+		end
+	end
+	if #live > 0 then
+		run.trinkets = live
+	else
+		while #(run.trinkets or {}) > 2 do
+			table.remove(run.trinkets, 1)
+		end
+	end
+	run.stage = Game():GetLevel():GetStage()
+	run.stats = player and snapshotStats(player) or {}
+	if not won then
+		-- 复活道具会留下 1 颗心，但本局仍算死亡，面板按 0 心记
+		run.stats.hearts = 0
+		run.stats.soul = 0
+	end
+
+	local dayNum = 1
+	if run.date and run.date ~= "" then
+		for _, past in ipairs(state.runs or {}) do
+			if past.date == run.date then
+				dayNum = dayNum + 1
+			end
+		end
+	end
+	run.day = dayNum
+	if player then
+		local function get(fn)
+			local ok, v = pcall(fn)
+			return ok and v or 0
+		end
+		-- 只算能承伤的：已填充红心 + 魂心 + 黑心 + 骨心，金心不算
+		local half = get(function() return player:GetHearts() end)
+			+ get(function() return player:GetSoulHearts() end)
+			+ get(function() return player:GetBlackHearts() end)
+			+ get(function() return player:GetBoneHearts() end)
+			+ get(function() return player:GetRottenHearts() end)
+		run.heartsTotal = math.floor(half / 2)
+		run.active = get(function() return player:GetActiveItem(0) end)
+
+		run.forms = {}
+		for f = 0, 20 do
+			local ok, has = pcall(function() return player:HasPlayerForm(f) end)
+			if ok and has then run.forms[#run.forms + 1] = f end
+		end
+		local okForm, hasBaby = pcall(function()
+			return player:HasPlayerForm(PlayerForm.PLAYERFORM_BABY)
+		end)
+		run.baby = (okForm and hasBaby) and 1 or 0
+
+		-- 护盾：不算心，显示在最后一颗心右侧
+		local shields = {}
+		local okM, hasM = pcall(function()
+			return player:GetEffects():HasCollectibleEffect(313)   -- 神圣屏障
+		end)
+		if okM and hasM then shields[#shields + 1] = "mantle" end
+		local okT, hasT = pcall(function() return player:HasTrinket(121) end)  -- 木十字架
+		if okT and hasT then shields[#shields + 1] = "cross" end
+		local ptype = get(function() return player:GetPlayerType() end)
+		if ptype == 10 or ptype == 31 then
+			if #shields == 0 then shields[#shields + 1] = "mantle" end
+		end
+		run.shields = shields
+	end
+
+	if run.killer and run.killer ~= "" and run.killer:sub(1, 1) == "#" then
+		-- 旧存档里的 token（#TRAP / #MONSTRO）翻成中文
+		run.killer = (run.killer == "#TRAP") and "陷阱 / 环境" or bossName(run.killer)
+	end
+
+	run.duration = math.floor(math.max(0, Isaac.GetTime() - (run.startMs or Isaac.GetTime())) / 1000)
+
+	if won then
+		state.streak = (state.streak or 0) + 1
+	elseif result == "失败" then
+		state.streak = 0
+	end
+	run.streak = state.streak
+
+	-- 内部字段不进存档
+	run.lastHit = nil
+	run.pendingBoss = nil
+	run._needFloor = nil
+	run._floorDelay = nil
+
+	table.insert(state.runs, 1, run)
+	local limit = currentRetain()
+	while #state.runs > limit do
+		table.remove(state.runs)
+	end
+
+	-- Everything is already in Isaac.SaveModData. No per-run files: they would pile up
+	-- forever, and export.ps1 reads the save file anyway.
+	saveState()
+	writeViewerData()
+	run = nil
+end
+
+-- MC_POST_GAME_END 的 IsGameOver：true = 死亡，false = 通关（结局开始）。
+-- 「退出到主菜单」有时也走这里且带 false，不区分就会把退出记成一次胜利，
+-- 所以再看 POST_GAME_END 是不是紧跟 PRE_GAME_EXIT 来的。
+local exitFrame = nil
+
+mod:AddCallback(ModCallbacks.MC_PRE_GAME_EXIT, function()
+	exitFrame = Isaac.GetFrameCount()
+end)
+
+mod:AddCallback(ModCallbacks.MC_POST_GAME_END, function(_, isGameOver)
+	local result
+	if isGameOver == true then
+		result = "失败"
+	elseif exitFrame and (Isaac.GetFrameCount() - exitFrame) <= 3 then
+		result = "中断"
+	else
+		result = "胜利"
+	end
+	exitFrame = nil
+	finalizeRun(result)
+end)
+
+
+-- ==================== Mod Config Menu ====================
+local function registerMCM()
+	if not (ModConfigMenu and ModConfigMenu.AddBooleanSetting) then
+		Isaac.DebugString("[RunArchive] ModConfigMenu not found, settings come from records/config.txt")
+		return
+	end
+
+	ModConfigMenu.AddTitle(MCM_CAT, nil, "对局档案")
+	-- The fork treats the 6th arg as info when the 7th is nil, which silently drops the
+	-- display proxies, so pass an explicit info table to keep "开/关".
+	ModConfigMenu.AddBooleanSetting(MCM_CAT, nil, MCM_KEY, state.enabled, "记录对局",
+		{ [true] = "开", [false] = "关" }, { "开启后每局结束自动记录。" })
+	ModConfigMenu.AddText(MCM_CAT, nil, function()
+		return "连胜 " .. tostring(state.streak or 0)
+	end)
+	ModConfigMenu.AddNumberSetting(MCM_CAT, nil, "Retain", 50, 10000, 50, DEFAULT_LIMIT, "保留局数")
+	ModConfigMenu.AddText(MCM_CAT, nil, "记录保存在 mods\\RunArchive\\records\\runs.tsv")
+	ModConfigMenu.AddText(MCM_CAT, nil, "查看图表：双击 records\\export.bat")
+	ModConfigMenu.AddText(MCM_CAT, nil, "（或直接打开 records\\viewer.html）")
+	ModConfigMenu.AddText(MCM_CAT, nil, "F8：立即导出并在浏览器打开")
+	ModConfigMenu.AddText(MCM_CAT, nil, "F8 需启动参数 --luadebug")
+end
+
+-- MCM keeps the toggle in its own config table; read it instead of duplicating state.
+local function mcmEnabled()
+	if not (ModConfigMenu and ModConfigMenu.Config) then
+		return nil
+	end
+	local cat = ModConfigMenu.Config[MCM_CAT]
+	if not cat then
+		return nil
+	end
+	if cat[MCM_KEY] == nil then
+		return nil
+	end
+	return cat[MCM_KEY] == true
+end
+
+local function gameDir()
+	if not hasIo() then
+		return nil
+	end
+	local ok, pipe = pcall(io.popen, "cd")
+	if not ok or not pipe then
+		return nil
+	end
+	local dir = pipe:read("*l")
+	pipe:close()
+	return dir
+end
+
+local function recordsAbsDir()
+	local dir = gameDir()
+	if dir then
+		return dir .. "\\mods\\RunArchive\\records"
+	end
+	return nil
+end
+
+local function viewerPath()
+	local abs = recordsAbsDir()
+	return abs and (abs .. "\\viewer.html") or (RECORD_DIR .. "viewer.html")
+end
+
+writeViewerData = function()
+	if not hasIo() then
+		Isaac.DebugString("[RunArchive] no file access")
+		return
+	end
+	pcall(function()
+		local list = {}
+		for _, r in ipairs(state.runs or {}) do
+			local st = r.stats or {}
+			local bosses = {}
+			for _, b in ipairs(r.bosses or {}) do
+				local name, clock, kind, sec = tostring(b):match("^(.-)@([%d:]+)@(%-?%d+)@(%-?%d+)$")
+				if name then
+					bosses[#bosses + 1] = { name = name, time = clock,
+						type = tonumber(kind) or 0, sec = tonumber(sec) or 0 }
+				else
+					bosses[#bosses + 1] = { name = tostring(b), time = "", type = 0, sec = 0 }
+				end
+			end
+			list[#list + 1] = {
+				time = r.time, date = r.date or "", day = r.day or 0,
+				charId = r.charId or 0, startChar = r.startChar or 0,
+				char = r.char or "", mode = r.mode or "", stage = r.stage or 0,
+				result = r.result or "", streak = r.streak or 0,
+				duration = r.duration or 0, active = r.active or 0, baby = r.baby or 0,
+				heartsTotal = r.heartsTotal or 0,
+				route = r.route or {}, killer = r.killer or "",
+				forms = r.forms or {}, shields = r.shields or {},
+				stats = { damage = st.damage, tears = st.tears, range = st.range,
+					shotspeed = st.shotspeed, speed = st.speed, luck = st.luck,
+					hearts = st.hearts, soul = st.soul, black = st.black or 0,
+					bone = st.bone or 0, rotten = st.rotten or 0,
+					coins = st.coins, bombs = st.bombs, keys = st.keys },
+				items = r.items or {}, trinkets = r.trinkets or {}, bosses = bosses,
+			}
+		end
+		local body = encodeJson(list)
+		local f = io.open(RECORD_DIR .. "records.js", "w")
+		if f then
+			f:write("window.RECORDS = " .. tostring(body) .. ";")
+			f:close()
+		end
+	end)
+end
+
+local function openViewer()
+	if not hasOs() then
+		return
+	end
+	local cmd = 'start "" "' .. viewerPath() .. '"'
+	local ok, code = pcall(function()
+		return os.execute(cmd)
+	end)
+	Isaac.DebugString("[RunArchive] open viewer: " .. tostring(ok) .. " / " .. tostring(code) .. " / " .. cmd)
+end
+
+local function takeViewerRequest()
+	if not (ModConfigMenu and ModConfigMenu.Config) then
+		return
+	end
+	local cat = ModConfigMenu.Config[MCM_CAT]
+	if not cat or cat.OpenViewer ~= true then
+		return
+	end
+	cat.OpenViewer = false
+	writeViewerData()
+	openViewer()
+end
+
+function refreshEnabled()
+	local value = mcmEnabled()
+	if value == nil or value == state.enabled then
+		return
+	end
+	state.enabled = value
+	run = nil
+	saveState()
+	writeConfigFile()
+	if value then
+		local player = Isaac.GetPlayer(0)
+		if player and Isaac.GetFrameCount() > 0 then
+			beginRun()
+		end
+	end
+end
+
+mod:AddCallback(ModCallbacks.MC_POST_RENDER, function()
+	if not Input.IsButtonTriggered(Keyboard.KEY_F8, 0) then
+		return
+	end
+	Isaac.DebugString(string.format("[RunArchive] F8 io=%s path=%s",
+		tostring(hasIo()), tostring(viewerPath())))
+	if not hasIo() then
+		Isaac.DebugString("[RunArchive] no file access. Launch with --luadebug, or double-click records\\export.bat")
+		return
+	end
+	writeViewerData()
+	if hasOs() then
+		openViewer()
+	end
+end)
+
+-- Old records stored EID localization keys ("#DARK_MATTER_NAME"); resolve them by id.
+local function fixRecordNames()
+	local changed = false
+	for _, r in ipairs(state.runs or {}) do
+		for _, it in ipairs(r.items or {}) do
+			if type(it.name) == "string" and it.name:sub(1, 1) == "#" then
+				it.name = itemName(it.id)
+				changed = true
+			end
+		end
+		for _, t in ipairs(r.trinkets or {}) do
+			if type(t.name) == "string" and t.name:sub(1, 1) == "#" then
+				t.name = trinketName(t.id)
+				changed = true
+			end
+		end
+	end
+	if changed then
+		saveState()
+		writeViewerData()
+	end
+end
+
+-- Route sampling: 背景类型只在房间加载完之后才对，POST_NEW_LEVEL 时还是旧层。
+-- 顺便在这里同步 MCM 的开关（以前 refreshEnabled 定义了却没人调，开关点了没反应）。
+mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
+	refreshEnabled()
+	if run and state.enabled then
+		pushRoute()
+	end
+end)
+
+-- ==================== Boot ====================
+registerMCM()
+fixRecordNames()
+writeViewerData()

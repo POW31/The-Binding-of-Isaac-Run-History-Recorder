@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>对局档案</title>
+<style>
+	@font-face {
+		font-family: 'FusionPixel';
+		src: url('fusion-pixel-12px-zh_hans.ttf') format('truetype');
+		font-display: swap;
+	}
+	:root {
+		--bg: #12121a;
+		--panel: #1b1b26;
+		--line: #4a4a63;
+		--gold: #f2d479;
+		--text: #e8e8f0;
+		--dim: #9a9ab0;
+		--win: #8ce39a;
+		--lose: #e88c8c;
+	}
+	* { box-sizing: border-box; }
+	body {
+		zoom: 1.2;
+		margin: 0; padding: 24px;
+		background: var(--bg); color: var(--text);
+		font: 16px/1.9 'FusionPixel', "Microsoft YaHei", monospace;
+		image-rendering: pixelated;
+		-webkit-font-smoothing: none;
+		font-smooth: never;
+	}
+	h1 { margin: 0 0 14px; font-size: 32px; color: var(--gold); letter-spacing: 1px; }
+	.hint { color: var(--dim); font-size: 15px; margin-bottom: 14px; }
+	.wrap { display: flex; gap: 12px; align-items: flex-start; }
+	.list, .detail {
+		background: var(--panel);
+		border: 2px solid var(--line);
+		padding: 12px;
+	}
+	.topbar { display: flex; align-items: center; gap: 16px; }
+	.topbar h1 { margin: 0 0 8px; }
+	.wrap { display: flex; gap: 16px; justify-content: center; align-items: flex-start; }
+	.list {
+		width: 0; padding: 0; overflow: hidden; flex: none;
+		max-height: 78vh; transition: width .22s ease, padding .22s ease;
+		background: var(--panel); border-right: 0 solid var(--line);
+	}
+	.list.open {
+		width: 400px; padding: 12px; overflow: auto;
+		border-right: 2px solid var(--line);
+	}
+	.drawer-btn {
+		font: inherit; font-size: 15px; padding: 5px 12px; cursor: pointer;
+		color: var(--text); background: var(--panel);
+		border: 2px solid var(--line); margin-bottom: 8px;
+	}
+	.drawer-btn:hover { border-color: #4a90e2; }
+	.detail { flex: 1 1 auto; max-width: 1040px; min-width: 0; }
+	.detail { flex: 1; min-height: 240px; }
+	.row { padding: 9px 10px; cursor: pointer; border: 1px solid transparent; }
+	.rowtop { display: flex; justify-content: space-between; gap: 10px; }
+	.rowtop .who { font-weight: normal; }
+	.rowbottom { display: flex; justify-content: space-between; gap: 10px; margin-top: 2px; }
+	.rowbottom .meta {
+		white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+	}
+	.rowbottom .streak { white-space: nowrap; flex: none; }
+	.row:hover { border-color: var(--line); }
+	.row.active { border-color: var(--gold); background: #23233a; }
+	.row .meta { color: var(--dim); font-size: 15px; }
+	.win { color: var(--win); }
+	.lose { color: var(--lose); }
+	.kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 14px; margin: 10px 0; }
+	.kv .k { color: var(--dim); }
+	.tag { display: inline-block; border: 1px solid var(--line); padding: 2px 8px; margin: 2px 5px 2px 0; font-size: 15px; }
+	.tag.boss { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px 2px 3px; }
+	.tag.boss img { width: 40px; height: 40px; image-rendering: pixelated; }
+	.route { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 4px 0 12px; }
+	.route .seg { border: 1px solid var(--line); padding: 2px 8px; font-size: 14px; }
+	.route .arrow { color: var(--dim); font-size: 16px; }
+	.killer { color: #ff8080; font-size: 15px; margin: 2px 0 12px; }
+	.items { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+	.item {
+		position: relative;
+		display: flex; align-items: center; gap: 6px;
+		border: 1px solid var(--line); padding: 2px 8px 2px 2px; background: #171722;
+	}
+	.item img { width: 36px; height: 36px; image-rendering: pixelated; }
+	.item.q1 { border-color: #4caf50; box-shadow: 0 0 6px rgba(76,175,80,.35); }
+	.item.q2 { border-color: #4a90e2; box-shadow: 0 0 6px rgba(74,144,226,.35); }
+	.item.q3 { border-color: #a855f7; box-shadow: 0 0 8px rgba(168,85,247,.45); }
+	.item.q4 { border-color: #f5c542; box-shadow: 0 0 10px rgba(245,197,66,.55); }
+	.stats { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0 10px; }
+	.stat { display: flex; align-items: center; gap: 5px; }
+	.stat img { width: 24px; height: 24px; image-rendering: pixelated; }
+	.ico {
+		width: 18px; height: 18px; display: inline-block; background: #fff;
+		-webkit-mask-repeat: no-repeat; -webkit-mask-position: center; -webkit-mask-size: contain;
+		mask-repeat: no-repeat; mask-position: center; mask-size: contain;
+	}
+	.ico.damage { background: #ff6b5a; -webkit-mask-image: url(icons/stat_damage.png); mask-image: url(icons/stat_damage.png); }
+	.ico.tears { background: #59a8ff; -webkit-mask-image: url(icons/stat_tears.png); mask-image: url(icons/stat_tears.png); }
+	.ico.range { background: #ffd166; -webkit-mask-image: url(icons/stat_range.png); mask-image: url(icons/stat_range.png); }
+	.ico.shotspeed { background: #b28dff; -webkit-mask-image: url(icons/stat_shotspeed.png); mask-image: url(icons/stat_shotspeed.png); }
+	.ico.speed { background: #7ee787; -webkit-mask-image: url(icons/stat_speed.png); mask-image: url(icons/stat_speed.png); }
+	.ico.luck { background: #7ee787; -webkit-mask-image: url(icons/stat_luck.png); mask-image: url(icons/stat_luck.png); }
+
+	/* ---- 成就 ---- */
+	.ach-wrap { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0 14px; }
+	.ach {
+		position: relative; overflow: hidden;
+		contain: layout paint;
+		min-width: 210px; max-width: 260px;
+		padding: 10px 12px; border: 2px solid var(--line);
+		background: #15151f; isolation: isolate;
+	}
+	.ach .an { font-size: 15px; margin-bottom: 2px; position: relative; z-index: 2; }
+	.ach-tip {
+		position: fixed; z-index: 99; max-width: 300px; pointer-events: none;
+		background: #0d0d14; border: 2px solid var(--line); padding: 8px 10px;
+		box-shadow: 0 8px 24px rgba(0,0,0,.6); opacity: 0; transform: translateY(-4px);
+		transition: opacity .12s ease, transform .12s ease;
+	}
+	.ach-tip.on { opacity: 1; transform: translateY(0); }
+	.ach-tip .tk { font-size: 12px; color: var(--dim); margin-top: 4px; }
+	.ach-tip .tv { font-size: 13px; color: var(--text); }
+	.ach-tip .tv + .tk { margin-top: 6px; }
+	.ach .ar { font-size: 12px; letter-spacing: 1px; opacity: .85; }
+	.ach.locked { opacity: .38; filter: grayscale(1); }
+
+	/* 斜向扫光（史诗 / 传奇 / 神话 共用） */
+	.ach.epic::after {
+		content: ""; position: absolute; inset: -40%;
+		background: linear-gradient(var(--sw-angle, 115deg), transparent 46%,
+			rgba(255,255,255,var(--sw-alpha,.30)) 50%, transparent 54%);
+		transform: translateX(-120%);
+		animation: ach-sweep var(--sw-dur, 7s) linear infinite;
+		animation-delay: var(--sw-delay, 0s);
+		pointer-events: none;
+	}
+	@keyframes ach-sweep {
+		0%   { transform: translateX(-120%); }
+		55%  { transform: translateX(120%); }
+		100% { transform: translateX(120%); }
+	}
+
+	/* 史诗：紫色呼吸光 */
+	.ach.epic { border-color: #8b5cf6; box-shadow: 0 0 0 1px rgba(139,92,246,.35), 0 0 14px rgba(139,92,246,.35); }
+	.ach.epic .an { color: #c4b5fd; }
+	.ach.epic.no-sweep::after { content: none; }
+	.ach.epic .ar { color: #a78bfa; }
+
+
+	/* 传奇：金色旋转描边 + 星点 */
+	.ach.legend {
+		border: 2px solid transparent;
+		/* 金色描边在边框层流动，本体保持深色 */
+		background:
+			linear-gradient(180deg, #1d1a10, #15151f 70%) padding-box,
+			linear-gradient(120deg, #f5c542, #fff3c4, #b8860b, #ffe9a8, #f5c542) border-box;
+		background-size: auto, 320% 100%;
+		box-shadow: inset 0 0 18px rgba(245,197,66,.10), 0 0 16px rgba(245,197,66,.28);
+		animation: legend-flow 6s linear infinite;
+	}
+	.ach.legend .an {
+		background: linear-gradient(90deg, #f7d774, #fff6cf, #f5c542, #fff6cf, #f7d774);
+		background-size: 260% 100%;
+		-webkit-background-clip: text; background-clip: text; color: transparent;
+		animation: legend-text 5.2s linear infinite;
+	}
+	.ach.legend .ar { color: #f5c542; }
+	.ach.legend::after { animation-duration: 6s; opacity: .55; }
+	@keyframes legend-flow { to { background-position: 0 0, 320% 0; } }
+	@keyframes legend-text { to { background-position: 260% 0; } }
+
+	/* 神话：红色脉冲 + 流动渐变文字 */
+	.ach.myth {
+		border-color: #ef4444;
+		background: radial-gradient(circle at 50% 56%, #1c0508 0%, #0a0509 52%, #05040a 78%, #000 100%);
+		box-shadow: 0 0 0 1px rgba(239,68,68,.45), 0 0 22px rgba(239,68,68,.45);
+		animation: myth-pulse 2.2s ease-in-out infinite;
+	}
+
+	.ach.myth .an {
+		display: inline-block; transform-origin: left center;
+		background: linear-gradient(90deg, #ff5f6d, #ffc371, #fff56b, #7ef29d,
+			#6be0ff, #8a7bff, #ff6bd6, #ff5f6d);
+		background-size: 500% 100%;
+		background-position: 0 0;
+		-webkit-background-clip: text; background-clip: text;
+		color: #ff8fb0;
+		animation: myth-rainbow 6.5s linear infinite, myth-stretch 3.6s ease-in-out infinite;
+	}
+	.ach.myth { overflow: hidden; }
+	.ach.myth::after { content: none; }
+	.ach.myth .stars { display: none; }
+
+	.ach.myth .ar { position: relative; z-index: 3; }
+	.ach.myth .an {
+		position: relative; z-index: 3;
+		-webkit-text-fill-color: transparent;
+		filter: drop-shadow(0 1px 0 rgba(0,0,0,.9)) drop-shadow(0 0 3px rgba(0,0,0,.7));
+	}
+	.ach.myth .ar { color: #ff6b6b; }
+	.ach.myth::after { animation-duration: 5.5s; opacity: .45; }
+	@keyframes myth-pulse {
+		0%, 100% { box-shadow: 0 0 0 1px rgba(239,68,68,.4), 0 0 14px rgba(239,68,68,.35); }
+		50%      { box-shadow: 0 0 0 1px rgba(239,68,68,.75), 0 0 30px rgba(239,68,68,.7); }
+	}
+	@keyframes myth-text { to { background-position: 300% 0; } }
+	@keyframes myth-scan { to { transform: translateY(-4px); } }
+
+	/* 传奇：随机星星（带拖尾，随机飘动） */
+	.stars { position: absolute; inset: -8% ; pointer-events: none; z-index: 1; }
+	.star {
+		position: absolute; display: block;
+		background: radial-gradient(circle, #fffdf0 0%, #ffe27a 40%, #f0b429 65%, transparent 72%);
+		clip-path: polygon(50% 0%, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0% 50%, 40% 40%);
+		animation-name: star-drift;
+		animation-iteration-count: infinite;
+		animation-timing-function: ease-in-out;
+		will-change: transform, opacity;
+	}
+	.star::after {
+		content: ""; position: absolute; top: 50%; right: 75%;
+		width: 260%; height: 22%; transform: translateY(-50%);
+		background: linear-gradient(270deg, rgba(255,226,122,.85), rgba(255,226,122,0));
+		filter: blur(1px);
+		pointer-events: none;
+	}
+	@keyframes star-drift {
+		0%   { opacity: 0;   transform: translate(0, 0) rotate(var(--r, 0deg)) scale(.55); }
+		15%  { opacity: 1; }
+		50%  { opacity: .95; transform: translate(var(--dx, 14px), var(--dy, -10px)) rotate(calc(var(--r, 0deg) + 190deg)) scale(1); }
+		85%  { opacity: .85; }
+		100% { opacity: 0;   transform: translate(0, 0) rotate(calc(var(--r, 0deg) + 360deg)) scale(.55); }
+	}
+
+	/* 神话：迷你黑洞（吸积盘前后分层，参考 aicssanimations 的纯 CSS 黑洞做法） */
+	.bh { position: absolute; inset: 0; overflow: hidden; z-index: 0; pointer-events: none; }
+	.bh::before {
+		content: ""; position: absolute; inset: 0;
+		background: radial-gradient(circle at 50% 52%, rgba(60,6,10,.85) 0%, rgba(10,6,12,.95) 55%, #050409 100%);
+	}
+	.bh-disk {
+		position: absolute; left: var(--bh-x, 50%); top: var(--bh-y, 52%);
+		width: var(--bh-disk, 132%); aspect-ratio: 1;
+		transform: translate(-50%, -50%) rotate(var(--bh-tilt, -8deg)) scaleY(.26);
+	}
+	.bh-disk span {
+		position: absolute; inset: 0; border-radius: 50%;
+		background: conic-gradient(#fff6f0, rgba(255,96,96,.85) 24%, #ffe9d0 42%,
+			rgba(220,48,48,.65) 62%, rgba(255,168,120,.9) 82%, #fff6f0);
+		-webkit-mask: radial-gradient(closest-side, transparent 28%, #000 36%, rgba(0,0,0,.55) 60%, transparent 76%);
+		mask: radial-gradient(closest-side, transparent 28%, #000 36%, rgba(0,0,0,.55) 60%, transparent 76%);
+		animation: bh-spin var(--bh-dur, 9s) linear infinite;
+		animation-direction: var(--bh-dir, normal);
+	}
+	.bh-disk.front { clip-path: inset(50% 0 0); }
+	.bh-core {
+		animation: bh-pulse 4.2s ease-in-out infinite;
+		position: absolute; left: var(--bh-x, 50%); top: var(--bh-y, 52%);
+		width: var(--bh-core, 44%); aspect-ratio: 1;
+		transform: translate(-50%, -50%); border-radius: 50%;
+		background: radial-gradient(circle, #000 62%, rgba(0,0,0,.94) 78%, transparent 88%);
+		box-shadow: 0 0 0 1px rgba(255,150,150,.75), 0 0 18px rgba(255,90,90,.55),
+			inset 0 0 14px rgba(255,70,70,.35);
+	}
+	.bh-ring {
+		position: absolute; left: var(--bh-x, 50%); top: var(--bh-y, 52%);
+		width: calc(var(--bh-core, 44%) + 6%); aspect-ratio: 1;
+		transform: translate(-50%, -50%); border-radius: 50%;
+		border: 1.5px solid rgba(255,232,214,.9);
+		box-shadow: 0 0 12px rgba(255,176,146,.9), inset 0 0 10px rgba(255,110,90,.6);
+		animation: ring-pulse 3.8s ease-in-out infinite;
+	}
+	.bh-lens {
+		position: absolute; left: var(--bh-x, 50%); top: var(--bh-y, 52%);
+		width: calc(var(--bh-core, 44%) + 16%); aspect-ratio: 1;
+		transform: translate(-50%, -50%) scaleY(.34) rotate(var(--bh-tilt, -8deg));
+		border-radius: 50%; border: 2px solid transparent;
+		border-top-color: rgba(255,214,190,.8);
+		border-bottom-color: rgba(255,150,140,.55);
+		animation: lens-breathe 5.5s ease-in-out infinite;
+	}
+	.bh-glow {
+		position: absolute; left: var(--bh-x, 50%); top: var(--bh-y, 52%);
+		width: var(--bh-glow, 66%); aspect-ratio: 1;
+		transform: translate(-50%, -50%); border-radius: 50%;
+		background: radial-gradient(circle, rgba(255,110,110,.28) 0%, transparent 62%);
+		animation: bh-breathe 5s ease-in-out infinite;
+	}
+	@keyframes bh-spin { to { transform: rotate(352deg) scaleY(1); } }
+	@keyframes myth-rainbow { to { background-position: 500% 0; } }
+	@keyframes myth-stretch {
+		0%, 100% { transform: scale(1, 1); letter-spacing: 0; }
+		50%      { transform: scale(1.06, .93); letter-spacing: .6px; }
+	}
+	/* 小行星被吸入：绕中心螺旋内落 */
+	.bh-rock {
+		position: absolute; left: var(--bh-x, 50%); top: var(--bh-y, 52%);
+		width: var(--rs, 4px); height: var(--rs, 4px); margin: calc(var(--rs, 4px) / -2) 0 0 calc(var(--rs, 4px) / -2);
+		border-radius: 50%;
+		background: radial-gradient(circle at 34% 32%, #ffe6d2 0%, #d07a4e 45%, #4a1a0c 100%);
+		transform: rotate(var(--a, 0deg)) translateX(var(--r, 60%)) rotate(calc(var(--a, 0deg) * -1));
+		animation: bh-suck var(--t, 5s) cubic-bezier(.35, .02, .75, .6) infinite;
+		animation-delay: var(--d, 0s);
+		opacity: 0; will-change: transform, opacity;
+	}
+	/* 彗尾 */
+	.bh-rock::after {
+		content: ""; position: absolute; right: 100%; top: 50%;
+		width: 420%; height: 55%; transform: translateY(-50%);
+		background: linear-gradient(270deg, rgba(255,196,150,.85), rgba(255,120,80,.35) 45%, transparent);
+		border-radius: 50%;
+	}
+	@keyframes bh-suck {
+		0%   { opacity: 0; transform: rotate(var(--a, 0deg)) translateX(var(--r, 60%)) scale(1); }
+		10%  { opacity: .9; }
+		55%  { opacity: .95; }
+		88%  { opacity: .6; }
+		100% { opacity: 0; transform: rotate(calc(var(--a, 0deg) + 540deg)) translateX(1px) scale(.12); }
+	}
+	@keyframes bh-breathe {
+		0%, 100% { opacity: .55; }
+		50%      { opacity: 1; }
+	}
+	@keyframes ring-pulse {
+		0%, 100% { opacity: .75; box-shadow: 0 0 10px rgba(255,176,146,.75), inset 0 0 8px rgba(255,110,90,.5); }
+		50%      { opacity: 1;   box-shadow: 0 0 18px rgba(255,196,166,.95), inset 0 0 12px rgba(255,120,100,.7); }
+	}
+	@keyframes lens-breathe {
+		0%, 100% { opacity: .45; }
+		50%      { opacity: .85; }
+	}
+	@keyframes bh-pulse {
+		0%, 100% { transform: translate(-50%, -50%) scale(1); }
+		50%      { transform: translate(-50%, -50%) scale(1.06); }
+	}
+
+
+
+	@media (prefers-reduced-motion: reduce) {
+		.ach.epic::after, .ach.myth, .ach.myth .an, .ach.legend .an,
+		.bh-disk span, .bh-core, .bh-glow, .bh-rock, .star { animation: none !important; }
+	}
+
+	.headline { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+	.headline img { width: 72px; height: 72px; image-rendering: pixelated; }
+	.picks { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
+	.picks .p { display: flex; align-items: center; gap: 4px; }
+	.picks img { width: 22px; height: 22px; image-rendering: pixelated; }
+	.hearts {
+		display: flex; flex-wrap: wrap; gap: 2px; align-items: center;
+		max-width: calc(6 * 22px + 5 * 2px);   /* 每排 6 颗 */
+		line-height: 0;
+	}
+	.hearts img.shield { width: 22px; height: 22px; margin-left: 4px; }
+	.hearts img { width: 20px; height: 20px; image-rendering: pixelated; }
+	.hearts span { color: var(--dim); margin-left: 8px; }
+	.empty { color: var(--dim); }
+	.empty-state { padding: 40px 8px; text-align: center; color: var(--dim); font-size: 16px; }
+	.empty-state .sub { margin-top: 8px; font-size: 14px; opacity: .75; }
+	.bar { height: 12px; background: #2a2a3d; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+	<div class="topbar">
+		<h1>对局档案</h1>
+		<button class="drawer-btn" id="drawerBtn">记录 ▸</button>
+	</div>
+	<div class="hint">数据来自同目录 records.js（游戏每次存记录时自动重写）。关闭游戏后双击本文件也能看。</div>
+	<div class="wrap">
+		<div class="list" id="list"></div>
+		<div class="detail" id="detail"><span class="empty">选择左侧一局查看详情</span></div>
+	</div>
+
+<script src="records.js"></script>
+<script>
+(function () {
+	var runs = (window.RECORDS || []).slice();
+
+	function ico(name) {
+		var inline = window.ICONS && window.ICONS[name];
+		return inline || ("icons/" + name + ".png");
+	}
+
+	function el(tag, cls, text) {
+		var n = document.createElement(tag);
+		if (cls) n.className = cls;
+		if (text != null) n.textContent = text;
+		return n;
+	}
+
+	function tag(text) { return el("span", "tag", text); }
+
+	function fmtTime(t) {
+		var m = /^(\d{8})-(\d{2}:\d{2}(?::\d{2})?)$/.exec(t || "");
+		return m ? m[2] : (t || "");
+	}
+
+	function cnNum(n) {
+		var d = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+		if (n <= 9) return d[n];
+		if (n === 10) return "十";
+		if (n < 20) return "十" + d[n - 10];
+		if (n < 100) {
+			var t = Math.floor(n / 10), o = n % 10;
+			return d[t] + "十" + (o ? d[o] : "");
+		}
+		return String(n);
+	}
+
+	// 2026年12月12日，22:07，第一局
+	function fmtFull(r) {
+		var raw = r.date || "";
+		if (!raw) {
+			var dm0 = /^(\d{8})-/.exec(r.time || "");
+			if (dm0) raw = dm0[1];
+		}
+		var dm = /^(\d{4})(\d{2})(\d{2})$/.exec(raw);
+		var clock = (/^\d+-(\d{2}:\d{2})/.exec(r.time || "") || [])[1] || "";
+		var parts = [];
+		if (dm) parts.push(+dm[1] + "年" + (+dm[2]) + "月" + (+dm[3]) + "日");
+		if (clock) parts.push(clock);
+		if (r.day > 0) parts.push("第" + cnNum(r.day) + "局");
+		return parts.join("，");
+	}
+
+	function fmtDate(d) {
+		var m = /^(\d{4})(\d{2})(\d{2})$/.exec(d || "");
+		return m ? m[1] + "-" + m[2] + "-" + m[3] : (d || "");
+	}
+
+
+
+	// Lua 的 json.encode 会把空表写成 {}，这里统一成数组
+	function asArr(v) {
+		if (Array.isArray(v)) return v;
+		if (v && typeof v === "object") {
+			return Object.keys(v).map(function (k) { return v[k]; });
+		}
+		return [];
+	}
+	function normRun(r) {
+		return {
+			time: r.time, date: r.date, day: r.day,
+			charId: r.charId, startChar: r.startChar, char: r.char,
+			mode: r.mode, stage: r.stage, result: r.result, streak: r.streak,
+			duration: r.duration, active: r.active, baby: r.baby, heartsTotal: r.heartsTotal,
+			killer: r.killer,
+			route: asArr(r.route), forms: asArr(r.forms), shields: asArr(r.shields),
+			items: asArr(r.items), trinkets: asArr(r.trinkets), bosses: asArr(r.bosses),
+			stats: r.stats || {}
+		};
+	}
+	function fmtDur(sec) {
+		sec = Number(sec) || 0;
+		if (sec <= 0) return "";
+		var m = Math.floor(sec / 60), s = sec % 60;
+		return m + " 分 " + (s < 10 ? "0" + s : s) + " 秒";
+	}
+
+	// 天使/恶魔道具池（itempools.xml：angel 66 / devil 93，不含贪婪池）
+	var PLANET_IDS = [588, 589, 590, 591, 592, 593, 594, 595, 596, 597, 598];
+	var ANGEL_IDS = new Set([7,33,72,78,98,101,108,112,124,138,142,146,156,162,173,178,182,184,185,197,243,313,326,331,332,333,334,335,363,374,387,390,400,407,413,415,423,464,477,490,498,499,510,519,526,528,533,543,567,568,573,574,579,584,586,601,622,634,640,643,651,653,685,686,691,696]);
+	var DEVIL_IDS = new Set([34,35,51,74,79,80,81,82,83,84,97,109,113,114,115,118,122,123,127,133,134,145,157,159,163,172,186,187,212,215,216,225,230,237,241,259,262,265,268,269,275,278,292,311,360,391,399,408,409,411,412,417,420,431,433,441,442,462,468,475,477,498,503,506,519,526,530,536,545,554,556,569,572,577,606,634,646,654,665,672,679,684,692,694,695,698,699,702,704,705,706,712,728]);
+
+	function hasItem(r, id) {
+		return (r.items || []).some(function (i) { return Number(i.id) === id; });
+	}
+	function poolHits(r, set) {
+		return (r.items || []).filter(function (i) { return set.has(Number(i.id)); }).length;
+	}
+	function maxQuality(r) {
+		var q = 0;
+		(r.items || []).forEach(function (i) { q = Math.max(q, Number(i.quality) || 0); });
+		return q;
+	}
+	function num(r, k) { return Number((r.stats || {})[k]) || 0; }
+
+	// 心总数：只算可承伤（不填空容器、不算金心），单位「颗」
+	function hpTotal(r) {
+		if (r.heartsTotal != null) return Number(r.heartsTotal) || 0;
+		return num(r, "hearts") + num(r, "soul") + num(r, "black") + num(r, "bone") * 2;
+	}
+
+
+	function hasForm(r, f) {
+		return (r.forms || []).some(function (x) { return Number(x) === Number(f); });
+	}
+	function q4Count(r) {
+		return (r.items || []).filter(function (i) { return Number(i.quality) === 4; }).length;
+	}
+	function hasTrinket(r, id) {
+		return (r.trinkets || []).some(function (t) { return Number(t.id) === Number(id); });
+	}
+	function bossSecs(r) {
+		return (r.bosses || []).map(function (b) { return Number(b.sec) || 0; });
+	}
+	function maxBossSec(r) {
+		var a = bossSecs(r); return a.length ? Math.max.apply(null, a) : 0;
+	}
+	function fastBoss(r) {
+		return bossSecs(r).some(function (v) { return v > 0 && v <= 3; });
+	}
+	function isBasementFloor(name) {
+		name = name || "";
+		return name.indexOf("地下室") === 0 || name.indexOf("地窖") === 0 || name.indexOf("燃烧地下室") === 0;
+	}
+	// 出发层
+	function isBasement(r) {
+		return isBasementFloor((r.route || [])[0] || "");
+	}
+	// 死亡/结束所在层：必须看最后一层，否则「地窖1 → 下水道1 送死」会被算成死在地下室
+	function diedInBasement(r) {
+		var route = r.route || [];
+		var last = route.length ? route[route.length - 1] : "";
+		return isBasementFloor(last || (route[0] || ""));
+	}
+	function inPlanet(r) {
+		return (r.items || []).some(function (i) { return PLANET_IDS.indexOf(Number(i.id)) >= 0; });
+	}
+	// 套装（PlayerForm）：0 嗝屁猫 1 别西卜 2 蘑菇 3 天使 4 鲍勃 5 针 6 妈妈 7 宝宝
+	// 8 恶魔 9 大便 10 书虫 11 成人 12 蜘蛛 13 践踏；15 死灵法师（忏悔+）
+	var ACHIEVEMENTS = [
+		// ---------- 史诗 ----------
+		{ r: "epic", name: "力大砖飞", desc: "攻击力 ≥ 10", detail: "没有什么是大力一点解决不了的",
+		  test: function (r) { return num(r, "damage") >= 10; } },
+		{ r: "epic", name: "数量压制", desc: "道具数量 ≥ 20", detail: "量变引起质变",
+		  test: function (r) { return (r.items || []).length >= 20; } },
+		{ r: "epic", name: "闪电侠", desc: "移速 ≥ 1.6", detail: "速度即实力",
+		  test: function (r) { return num(r, "speed") >= 1.6; } },
+		{ r: "epic", name: "假如我直接赢", desc: "用阿撒泻勒通关", detail: "伟大的角色，不是吗？",
+		  test: function (r) { return r.result === "胜利" && Number(r.charId) === 7; } },
+		{ r: "epic", name: "我感觉很健康", desc: "总血量 ≥ 9", detail: "因为怕死所以全点血量了",
+		  test: function (r) { return hpTotal(r) >= 9; } },
+		{ r: "epic", name: "哎，又是类亚", desc: "角色是亚玻伦，或持有过「虚空」", detail: "伟大的弹速之神啊",
+		  test: function (r) { return Number(r.charId) === 15 || hasItem(r, 477); } },
+		{ r: "epic", name: "金色传说", desc: "结算时拥有至少一个 4 级道具", detail: "这可是四级道具啊",
+		  test: function (r) { return maxQuality(r) >= 4; } },
+		{ r: "epic", name: "苦行僧", desc: "角色是雅各&以扫，或堕化拉撒路", detail: "总会有人喜欢的......对吧",
+		  test: function (r) { return [19, 20, 29].indexOf(Number(r.charId)) >= 0; } },
+		{ r: "epic", name: "你是谁", desc: "最终角色与初始角色不同", detail: "超级变变变！",
+		  test: function (r) { return r.startChar != null && Number(r.startChar) !== Number(r.charId); } },
+		{ r: "epic", name: "小确幸", desc: "幸运 ≥ 3", detail: "一点好运气，一局好心情",
+		  test: function (r) { return num(r, "luck") >= 3; } },
+		{ r: "epic", name: "泪腺发达", desc: "射速 ≥ 3.5", detail: "会哭的孩子有力气",
+		  test: function (r) { return num(r, "tears") >= 3.5; } },
+		{ r: "epic", name: "远程打击", desc: "射程 ≥ 10", detail: "让子弹再飞一会",
+		  test: function (r) { return num(r, "range") >= 10; } },
+		{ r: "epic", name: "高速弹", desc: "弹速 ≥ 1.5", detail: "子弹顷刻即至",
+		  test: function (r) { return num(r, "shotspeed") >= 1.5; } },
+		{ r: "epic", name: "没有救赎", desc: "通关且不持有任何天使房道具", detail: "你失去了被原谅的机会",
+		  test: function (r) { return r.result === "胜利" && (r.items || []).length > 0 && poolHits(r, ANGEL_IDS) === 0; } },
+		{ r: "epic", name: "回头是岸", desc: "通关且不持有任何恶魔房道具", detail: "你还有机会，不要步入歧途",
+		  test: function (r) { return r.result === "胜利" && (r.items || []).length > 0 && poolHits(r, DEVIL_IDS) === 0; } },
+		{ r: "epic", name: "典型的赌徒思维", desc: "持有主动道具「被掰弯的硬币」", detail: "老实闯关，很枯燥吧",
+		  test: function (r) { return Number(r.active) === 485; } },
+		{ r: "epic", name: "妈妈！", desc: "获得妈妈套", detail: "典型的妈宝男！",
+		  test: function (r) { return hasForm(r, 6); } },
+		{ r: "epic", name: "玩到正版了", desc: "角色是小蓝人（？？？）", detail: "随身携带出餐口的美食家",
+		  test: function (r) { return Number(r.charId) === 4; } },
+		{ r: "epic", name: "真的假的", desc: "在第一层（地下室1）死亡", detail: "菜就多练",
+		  test: function (r) { return r.result !== "胜利" && Number(r.stage) === 1 && diedInBasement(r); } },
+		{ r: "epic", name: "呼哈哈哈！", desc: "死亡原因是妈妈", detail: "Isaac VS MOM：Isaac！喝啊！呼哈哈哈！饿啊～",
+		  test: function (r) { return r.result !== "胜利" && r.killer === "妈妈"; } },
+		{ r: "epic", name: "我说无敌冲撞影响我输出了", desc: "获得「金牛座」", detail: "手感稀碎？也许吧",
+		  test: function (r) { return hasItem(r, 299); } },
+		{ r: "epic", name: "这才是主线", desc: "到达过下水道层或污水井层", detail: "多下水磨砺是对的",
+		  test: function (r) { return (r.route || []).some(function (x) { return x.indexOf("下水道") === 0 || x.indexOf("污水井") === 0; }); } },
+
+		// ---------- 传奇 ----------
+		{ r: "legend", name: "制导导弹", desc: "持有「史诗胎儿博士」", detail: "艺术就是......",
+		  test: function (r) { return hasItem(r, 168); } },
+		{ r: "legend", name: "祂看到你了", desc: "天使房道具 ≥ 3 个，或恶魔房道具 ≥ 3 个", detail: "原来我，一直在被神明注视着啊",
+		  test: function (r) { return poolHits(r, ANGEL_IDS) >= 3 || poolHits(r, DEVIL_IDS) >= 3; } },
+		{ r: "legend", name: "离异带三娃", desc: "获得宝宝套", detail: "一个人可真不容易",
+		  test: function (r) { return hasForm(r, 7); } },
+		{ r: "legend", name: "百万英镑", desc: "金币 ≥ 99", detail: "我补货呢，让我消费！",
+		  test: function (r) { return num(r, "coins") >= 99; } },
+		{ r: "legend", name: "极限运动", desc: "胜利时心总数 ≤ 3 颗", detail: "这么说，是爱扎客赢了",
+		  test: function (r) { return r.result === "胜利" && hpTotal(r) > 0 && hpTotal(r) <= 3; } },
+		{ r: "legend", name: "未来科技", desc: "同时拥有「硫磺火」和「科技X」", detail: "未来科技，小子",
+		  test: function (r) { return hasItem(r, 118) && hasItem(r, 395); } },
+		{ r: "legend", name: "嗝屁猫！", desc: "获得嗝屁猫套", detail: "为猫套的诞生献上礼炮！",
+		  test: function (r) { return hasForm(r, 0); } },
+		{ r: "legend", name: "别西卜！", desc: "获得苍蝇套", detail: "失败的 man，失败的 man",
+		  test: function (r) { return hasForm(r, 1); } },
+		{ r: "legend", name: "你做了什么！", desc: "获得针套", detail: "你磕嗨了吧！没有吧，你太敏感了",
+		  test: function (r) { return hasForm(r, 5); } },
+		{ r: "legend", name: "好神圣啊", desc: "获得天使套", detail: "哈利路亚——",
+		  test: function (r) { return hasForm(r, 3); } },
+		{ r: "legend", name: "我即是地狱", desc: "获得恶魔套", detail: "颤抖吧！蝼蚁们",
+		  test: function (r) { return hasForm(r, 8); } },
+		{ r: "legend", name: "美味菌子", desc: "获得蘑菇套", detail: "我猜来自热门卡池",
+		  test: function (r) { return hasForm(r, 2); } },
+		{ r: "legend", name: "芝士就是力量！", desc: "获得书套", detail: "说明学到位了",
+		  test: function (r) { return hasForm(r, 10); } },
+		{ r: "legend", name: "等等，蜘蛛？", desc: "获得蜘蛛套", detail: "你去干掉失败的 man",
+		  test: function (r) { return hasForm(r, 12); } },
+		{ r: "legend", name: "来点成年人干的事", desc: "获得成人套", detail: "那肯定不是工作啊！对吧？对...吧",
+		  test: function (r) { return hasForm(r, 11); } },
+		{ r: "legend", name: "极巨化", desc: "获得「随意践踏」套装", detail: "踩踩踩，肆意的踩！",
+		  test: function (r) { return hasForm(r, 13); } },
+		{ r: "legend", name: "我说R了下一把", desc: "获得「剖腹产」或「妈妈的菜刀」", detail: "纯粹的兼容 VS 纯粹的数值",
+		  test: function (r) { return hasItem(r, 678) || hasItem(r, 114); } },
+		{ r: "legend", name: "呕！", desc: "获得「吐根酊」", detail: "真正的自杀之王",
+		  test: function (r) { return hasItem(r, 149); } },
+		{ r: "legend", name: "触底反弹", desc: "获得「谷底石」", detail: "绝对的机制，教会你运营的是......",
+		  test: function (r) { return hasItem(r, 562); } },
+		{ r: "legend", name: "SX还是SX", desc: "获得「神性」或「圣心」", detail: "我为什么进天使房，好难猜呀",
+		  test: function (r) { return hasItem(r, 331) || hasItem(r, 182); } },
+		{ r: "legend", name: "获胜证明", desc: "获得过「死亡证明」", detail: "算你赢了，有什么好说的",
+		  test: function (r) { return hasItem(r, 628); } },
+		{ r: "legend", name: "注定伟大！", desc: "获得「十字圣球」", detail: "改变一生命运的道具",
+		  test: function (r) { return hasItem(r, 691); } },
+		{ r: "legend", name: "操纵现实", desc: "获得「六面骰」且角色不是以撒", detail: "最缺充能的一集",
+		  test: function (r) { return hasItem(r, 105) && Number(r.charId) !== 0; } },
+		{ r: "legend", name: "朴实无华", desc: "获得过「超级蘑菇」或「超级喷射」", detail: "某玩家给出了差评：游戏太没意思了，走一走怪就自动消失了",
+		  test: function (r) { return hasItem(r, 625) || hasItem(r, 441); } },
+		{ r: "legend", name: "眼疾手快", desc: "获得「错误王冠」", detail: "这禁忌的力量，你驾驭得住吗？",
+		  test: function (r) { return hasItem(r, 689); } },
+		{ r: "legend", name: "味真族", desc: "获得「大胃王」", detail: "别一不留神把手当猪蹄吃了！",
+		  test: function (r) { return hasItem(r, 664); } },
+		{ r: "legend", name: "出金了！", desc: "获得「魔法蘑菇」", detail: "热门卡池这一块",
+		  test: function (r) { return hasItem(r, 12); } },
+		{ r: "legend", name: "安逸还是混乱", desc: "获得过「数据破解」", detail: "将大局逆转吧！",
+		  test: function (r) { return hasItem(r, 481); } },
+		{ r: "legend", name: "锟斤拷烫烫烫", desc: "获得「错误技」", detail: "真正的肉鸽游戏是这样的（确信）",
+		  test: function (r) { return hasItem(r, 721); } },
+		{ r: "legend", name: "有点意思", desc: "在第一层（地下室1）死亡且角色为伊甸", detail: "难道是传说中的毒种？快去请神秘狸头人！",
+		  test: function (r) { return r.result !== "胜利" && Number(r.stage) === 1 && diedInBasement(r) && Number(r.charId) === 9; } },
+		{ r: "legend", name: "结束了？", desc: "击败「精神错乱」或「祸兽」", detail: "这里没有回主世界的传送门！快开下一把！",
+		  test: function (r) { return (r.bosses || []).some(function (b) { return b.name === "精神错乱" || b.name === "祸兽" || b.name === "野兽"; }); } },
+		{ r: "legend", name: "星辰正在呼唤", desc: "获得过星象房道具", detail: "强大的实力，当然不包括某个第九行星！",
+		  test: function (r) { return inPlanet(r); } },
+		{ r: "legend", name: "以撒糕手", desc: "胜利且角色为游魂或堕化游魂", detail: "最喜欢饿啊的一集",
+		  test: function (r) { return r.result === "胜利" && (Number(r.charId) === 10 || Number(r.charId) === 31); } },
+		{ r: "legend", name: "直接秒了，有什么好说的", desc: "在 3 秒内击败任意 Boss", detail: "什么 BOSS，我以为减速带呢",
+		  test: function (r) { return fastBoss(r); } },
+		{ r: "legend", name: "回归基本功", desc: "在没有 4 级道具的条件下获得胜利", detail: "关需慢慢闯，心急则饿啊",
+		  test: function (r) { return r.result === "胜利" && q4Count(r) === 0; } },
+
+		// ---------- 神话 ----------
+		{ r: "myth", name: "地下室保安", desc: "一局游戏时长 ≥ 45 分钟", detail: "你触及到了那个领域，对吗？",
+		  test: function (r) { return Number(r.duration) >= 2700; } },
+		{ r: "myth", name: "富可敌国", desc: "金币、钥匙、炸弹均 ≥ 99", detail: "你一定用了什么特殊手段！",
+		  test: function (r) { return num(r, "coins") >= 99 && num(r, "keys") >= 99 && num(r, "bombs") >= 99; } },
+		{ r: "myth", name: "居然是高级动画！！！", desc: "同时拥有「乞丐朋友」「黑暗乞丐」「钥匙乞丐」", detail: "不可能，你怎么可能看到高级动画！",
+		  test: function (r) { return hasItem(r, 144) && hasItem(r, 278) && hasItem(r, 388); } },
+		{ r: "myth", name: "鲍建国是谁呀", desc: "获得鲍勃套", detail: "超级稀有的套装，不是吗",
+		  test: function (r) { return hasForm(r, 4); } },
+		{ r: "myth", name: "这种SNP游戏有什么好说的", desc: "获得大便套", detail: "对小蓝人的拙劣模仿罢了",
+		  test: function (r) { return hasForm(r, 9); } },
+		{ r: "myth", name: "亡灵法师", desc: "获得「死灵法师」套装", detail: "死吧死吧死吧！",
+		  test: function (r) { return hasForm(r, 15); } },
+		{ r: "myth", name: "让游戏开始变得复杂起来吧", desc: "获得「无限面骰」", detail: "N 合 1 欸，这谁不喜欢",
+		  test: function (r) { return hasItem(r, 489); } },
+		{ r: "myth", name: "竞速选手", desc: "总时长 ≤ 20 分钟且最终胜利", detail: "十分钟一局，巨爽巨解压！疯狂艾扎克，启动！",
+		  test: function (r) { return r.result === "胜利" && Number(r.duration) > 0 && Number(r.duration) <= 1200; } },
+		{ r: "myth", name: "啊，是倍率王来了", desc: "攻击 ≥ 20 且没有「吐根酊」", detail: "加倍！加倍！再加倍！",
+		  test: function (r) { return num(r, "damage") >= 20 && !hasItem(r, 149); } },
+		{ r: "myth", name: "每天都能捡到钱", desc: "幸运 ≥ 10", detail: "你真是一个幸运的人！",
+		  test: function (r) { return num(r, "luck") >= 10; } },
+		{ r: "myth", name: "以撒领域大神！", desc: "胜利且结算时持有饰品「满分考卷」，角色不是游魂或堕化游魂", detail: "？！强强！？也许你真的能实现好结局",
+		  test: function (r) {
+			return r.result === "胜利" && hasTrinket(r, 145) && Number(r.charId) !== 10 && Number(r.charId) !== 31; } },
+		{ r: "myth", name: "稀世珍宝！", desc: "获得至少 3 个 4 级道具", detail: "我随便掏出几件都能称霸地下室！",
+		  test: function (r) { return q4Count(r) >= 3; } },
+		{ r: "myth", name: "哇，真的是你呀", desc: "获得「狸猫树叶」且至少一个 Boss 击败时长 > 2 分钟", detail: "天哪，5 级道具大人",
+		  test: function (r) { return hasItem(r, 210) && maxBossSec(r) > 120; } }
+	];
+
+	var RARITY = { epic: "史诗", legend: "传奇", myth: "神话" };
+
+
+	var tipEl = null;
+	function showTip(card, a) {
+		if (!tipEl) {
+			tipEl = el("div", "ach-tip");
+			document.documentElement.appendChild(tipEl);
+		}
+		tipEl.innerHTML = "";
+		tipEl.appendChild(el("div", "tk", "达成条件"));
+		tipEl.appendChild(el("div", "tv", a.desc || "—"));
+		if (a.detail) {
+			tipEl.appendChild(el("div", "tk", "描述"));
+			tipEl.appendChild(el("div", "tv", a.detail));
+		}
+		var r = card.getBoundingClientRect();
+		var left = Math.max(8, Math.min(r.left, window.innerWidth - 316));
+		tipEl.style.left = left + "px";
+		var below = r.bottom + 6;
+		tipEl.classList.add("on");
+		var th = tipEl.offsetHeight;
+		tipEl.style.top = (below + th > window.innerHeight - 8 ? r.top - th - 6 : below) + "px";
+	}
+	function hideTip() {
+		if (tipEl) tipEl.classList.remove("on");
+	}
+
+	function renderAchievements(input, host) {
+		var r = normRun(input);
+		host.innerHTML = "";
+		var unlocked = ACHIEVEMENTS.filter(function (a) {
+			try { return !!a.test(r); } catch (e) { return false; }
+		});
+		if (!unlocked.length) {
+			return;      // 本局没解锁成就就不占版面
+		}
+
+		var wrap = el("div", "ach-wrap");
+		unlocked.forEach(function (a) {
+			var card = el("div", "ach " + a.r);
+			if (a.r === "epic") {
+				// 逐卡随机：有的慢扫、有的快扫、有的几乎不扫
+				var roll = Math.random();
+				if (roll < 0.22) {
+					card.classList.add("no-sweep");           // 约 1/5 不闪，避免整排同步
+				} else {
+					card.style.setProperty("--sw-dur", (6 + Math.random() * 6).toFixed(1) + "s");
+					card.style.setProperty("--sw-delay", "-" + (Math.random() * 8).toFixed(1) + "s");
+					card.style.setProperty("--sw-angle", (100 + Math.random() * 40).toFixed(0) + "deg");
+					card.style.setProperty("--sw-alpha", (0.16 + Math.random() * 0.16).toFixed(2));
+				}
+			}
+			if (a.r === "legend") {
+				var stars = el("div", "stars");
+				var starCount = 5 + Math.floor(Math.random() * 4);   // 每张传奇卡数量不同（控制开销）
+				for (var i = 0; i < starCount; i++) {
+					var st = el("i", "star");
+					var size = 8 + Math.random() * 8;                  // 8–16px
+					st.style.width = size + "px";
+					st.style.height = size + "px";
+					st.style.left = (Math.random() * 88) + "%";
+					st.style.top = (Math.random() * 78) + "%";
+					st.style.setProperty("--r", Math.floor(Math.random() * 360) + "deg");
+					st.style.setProperty("--dx", (Math.random() * 60 - 30).toFixed(0) + "px");
+					st.style.setProperty("--dy", (Math.random() * 44 - 22).toFixed(0) + "px");
+					st.style.animationDelay = (Math.random() * 4).toFixed(2) + "s";
+					st.style.animationDuration = (4 + Math.random() * 3.5).toFixed(2) + "s";
+					st.style.opacity = "0";
+					stars.appendChild(st);
+				}
+				card.appendChild(stars);
+			}
+			if (a.r === "myth") {
+				var bh = el("div", "bh");
+				// 位置偏右下，避开左上角文字；大小/转速/方向逐卡随机
+				var bx = 56 + Math.random() * 26;        // 56–82%
+				var by = 58 + Math.random() * 24;        // 58–82%
+				var core = 26 + Math.random() * 14;      // 26–40%
+				bh.style.setProperty("--bh-x", bx.toFixed(1) + "%");
+				bh.style.setProperty("--bh-y", by.toFixed(1) + "%");
+				bh.style.setProperty("--bh-core", core.toFixed(1) + "%");
+				bh.style.setProperty("--bh-glow", (core * 1.7).toFixed(1) + "%");
+				bh.style.setProperty("--bh-disk", (110 + Math.random() * 55).toFixed(0) + "%");
+				bh.style.setProperty("--bh-dur", (7 + Math.random() * 9).toFixed(1) + "s");
+				bh.style.setProperty("--bh-dir", Math.random() < 0.5 ? "reverse" : "normal");
+				bh.style.setProperty("--bh-tilt", (-14 + Math.random() * 28).toFixed(0) + "deg");
+				var diskBack = el("div", "bh-disk");
+				diskBack.appendChild(el("span"));
+				var diskFront = el("div", "bh-disk front");
+				diskFront.appendChild(el("span"));
+				bh.appendChild(diskBack);
+				bh.appendChild(el("div", "bh-glow"));
+				bh.appendChild(el("div", "bh-lens"));
+				bh.appendChild(el("div", "bh-ring"));
+				bh.appendChild(el("div", "bh-core"));
+				bh.appendChild(diskFront);
+
+				// 少量小行星（5 个），只用 transform，GPU 友好
+				for (var k = 0; k < 4; k++) {
+					var rock = el("i", "bh-rock");
+					rock.style.setProperty("--a", (Math.random() * 360).toFixed(0) + "deg");
+					rock.style.setProperty("--r", (55 + Math.random() * 55).toFixed(0) + "%");
+					rock.style.setProperty("--t", (4.2 + Math.random() * 3.2).toFixed(1) + "s");
+					rock.style.setProperty("--d", (Math.random() * 4.5).toFixed(1) + "s");
+					rock.style.setProperty("--rs", (2 + Math.random() * 3).toFixed(1) + "px");
+					bh.appendChild(rock);
+				}
+				card.appendChild(bh);
+			}
+			card.appendChild(el("div", "ar", RARITY[a.r]));
+			card.appendChild(el("div", "an", a.name));
+
+			card.addEventListener("mouseenter", function () { showTip(card, a); });
+			card.addEventListener("mouseleave", hideTip);
+			wrap.appendChild(card);
+		});
+		host.appendChild(el("div", "k", "本局成就（" + unlocked.length + "）"));
+		host.appendChild(wrap);
+	}
+
+	function renderDetail(raw) {
+		var r = normRun(raw);
+		var d = document.getElementById("detail");
+		d.innerHTML = "";
+
+		var head = el("div", "headline");
+		var portrait = el("img");
+		portrait.src = ico("char_" + (r.charId != null ? r.charId : 0));
+		portrait.alt = "";
+		portrait.onerror = function () { portrait.style.display = "none"; };
+		head.appendChild(portrait);
+		var info = el("div");
+		info.appendChild(el("strong", null, (r.char || "?") + "  ·  " + (r.mode || "")));
+		info.appendChild(document.createElement("br"));
+		info.appendChild(el("span", r.result === "胜利" ? "win" : "lose", r.result || "?"));
+		head.appendChild(info);
+		d.appendChild(head);
+
+		var kv = el("div", "kv");
+		function add(k, v) {
+			kv.appendChild(el("span", "k", k));
+			kv.appendChild(el("span", null, String(v == null ? "-" : v)));
+		}
+		add("时间", fmtFull(r));
+		add("本局时长", fmtDur(r.duration) || "—");
+		add("种子", r.seed);
+		add("层数", r.stage);
+		add("连胜", r.streak);
+
+		var s = r.stats || {};
+
+		function statCell(kind, val) {
+			var c = el("span", "stat");
+			var i = el("img");
+			i.src = ico("stat_" + kind);
+			i.alt = "";
+			i.onerror = function () { i.style.display = "none"; };
+			c.appendChild(i);
+			c.appendChild(el("span", null, String(val == null || val === "" ? "-" : val)));
+			return c;
+		}
+
+		var stats = el("div", "stats");
+		stats.appendChild(statCell("speed", s.speed));
+		stats.appendChild(statCell("tears", s.tears));
+		stats.appendChild(statCell("damage", s.damage));
+		stats.appendChild(statCell("range", s.range));
+		stats.appendChild(statCell("shotspeed", s.shotspeed));
+		stats.appendChild(statCell("luck", s.luck));
+		d.appendChild(stats);
+
+		var hp = el("div", "hearts");
+		var heartSeq = [];
+		[["heart_red", "hearts"], ["heart_soul", "soul"], ["heart_black", "black"],
+		 ["heart_bone", "bone"], ["heart_rotten", "rotten"]].forEach(function (pair) {
+			var n = Math.floor(Number(s[pair[1]]) || 0);
+			for (var i = 0; i < n; i++) heartSeq.push(pair[0]);
+		});
+		var maxShow = 12;
+		heartSeq.slice(0, maxShow).forEach(function (icon) {
+			var im = el("img");
+			im.src = ico(icon);
+			im.alt = "";
+			im.onerror = function () { im.style.display = "none"; };
+			hp.appendChild(im);
+		});
+		(r.shields || []).forEach(function (kind) {
+			var sh = el("img", "shield");
+			sh.src = ico(kind === "cross" ? "shield_cross" : "shield_mantle");
+			sh.alt = "";
+			sh.title = kind === "cross" ? "木十字架护盾" : "神圣屏障";
+			sh.onerror = function () { sh.style.display = "none"; };
+			hp.appendChild(sh);
+		});
+		if (heartSeq.length || (r.shields || []).length) d.appendChild(hp);
+
+		var picks = el("div", "picks");
+		[["pick_coin", s.coins], ["pick_bomb", s.bombs], ["pick_key", s.keys]].forEach(function (pair) {
+			var box = el("span", "p");
+			var img = el("img");
+			img.src = ico(pair[0]);
+			img.alt = "";
+			img.onerror = function () { img.style.display = "none"; };
+			box.appendChild(img);
+			box.appendChild(el("span", null, String(pair[1] == null ? "-" : pair[1])));
+			picks.appendChild(box);
+		});
+		d.appendChild(picks);
+
+		d.appendChild(el("div", "k", "今日第 " + (Number(r.day) > 0 ? cnNum(Number(r.day)) : "一") + " 局"));
+		if ((r.route || []).length) {
+			d.appendChild(el("div", "k", "路线"));
+			var routeBox = el("div", "route");
+			(r.route || []).forEach(function (seg, idx) {
+				if (idx) routeBox.appendChild(el("span", "arrow", "›"));
+				routeBox.appendChild(el("span", "seg", seg));
+			});
+			d.appendChild(routeBox);
+		}
+
+		if (r.result !== "胜利" && r.killer) {
+			var kn = String(r.killer);
+			var kname = kn === "#TRAP" ? "陷阱 / 环境" :
+				/^#/.test(kn) ? kn.replace(/^#/, "").replace(/_/g, " ")
+					.toLowerCase().replace(/\b\w/g, function (c) { return c.toUpperCase(); }) : kn;
+			d.appendChild(el("div", "k", "死亡原因"));
+			d.appendChild(el("div", "killer", kname));
+		}
+
+		if ((r.trinkets || []).length) {
+			d.appendChild(el("div", "k", "饰品（" + r.trinkets.length + "）"));
+			var tks = el("div", "items");
+			r.trinkets.forEach(function (tr) {
+				var box = el("span", "item");
+				var img = el("img");
+				img.src = ico("trinket_" + tr.id);
+				img.alt = "";
+				img.onerror = function () { img.style.display = "none"; };
+				box.appendChild(img);
+				box.appendChild(el("span", null, tr.name));
+				tks.appendChild(box);
+			});
+			d.appendChild(tks);
+		}
+
+		// 道具 = 被动（不含主动）；主动单独一段，顺序：道具 → 主动 → 成就
+		var allItems = r.items || [];
+		var actives = allItems.filter(function (i) { return Number(i.kind) === 3; });
+		var passives = allItems.filter(function (i) { return Number(i.kind) !== 3; });
+
+		d.appendChild(el("div", "k", "道具（" + passives.length + "）"));
+		var items = el("div", "items");
+		passives.forEach(function (it) {
+			var box = el("span", "item q" + (Number(it.quality) || 0));
+			var img = el("img");
+			img.src = ico(String(it.id));
+			img.alt = "";
+			img.onerror = function () { img.style.display = "none"; };
+			box.appendChild(img);
+			box.appendChild(el("span", null, it.name + (it.count > 1 ? " x" + it.count : "")));
+			items.appendChild(box);
+		});
+		if (!passives.length) items.appendChild(el("span", "empty", "无"));
+		d.appendChild(items);
+
+		if (actives.length) {
+			d.appendChild(el("div", "k", "主动道具（" + actives.length + "）"));
+			var abox = el("div", "items");
+			actives.forEach(function (it) {
+				var b = el("span", "item q" + (Number(it.quality) || 0));
+				var im = el("img");
+				im.src = ico(String(it.id));
+				im.alt = "";
+				im.onerror = function () { im.style.display = "none"; };
+				b.appendChild(im);
+				b.appendChild(el("span", null, it.name));
+				abox.appendChild(b);
+			});
+			d.appendChild(abox);
+		}
+
+		var achHost = el("div");
+		d.appendChild(achHost);
+		renderAchievements(r, achHost);
+
+		d.appendChild(el("div", "k", "Boss"));
+		var bosses = el("div");
+		(r.bosses || []).forEach(function (b) {
+			if (typeof b === "string") {
+				if (/^未知Boss/.test(b)) return;      // 拿不到名字的 Boss 不展示
+				bosses.appendChild(tag(b));
+				return;
+			}
+			if (!b.name || b.name === "未知Boss") return;
+			var t = el("span", "tag boss");
+			if (b.type) {
+				var bi = el("img");
+				bi.src = ico("boss_" + b.type);
+				bi.alt = "";
+				bi.onerror = function () { bi.style.display = "none"; };
+				t.appendChild(bi);
+			}
+			t.appendChild(el("span", null, b.name + (b.time ? "  " + b.time : "")));
+			bosses.appendChild(t);
+		});
+		if (!(r.bosses || []).length) bosses.appendChild(el("span", "empty", "无"));
+		d.appendChild(bosses);
+	}
+
+	function renderList() {
+		var list = document.getElementById("list");
+		list.innerHTML = "";
+		if (!runs.length) {
+			list.appendChild(el("div", "empty", "暂无记录"));
+			return;
+		}
+		runs.forEach(function (r, i) {
+			var row = el("div", "row");
+
+			var top = el("div", "rowtop");
+			top.appendChild(el("span", "who", r.char || "?"));
+			top.appendChild(el("span", r.result === "胜利" ? "win" : "lose", r.result || ""));
+			row.appendChild(top);
+
+			var bottom = el("div", "rowbottom");
+			bottom.appendChild(el("span", "meta", fmtFull(r) + "  " + (r.mode || "")));
+			bottom.appendChild(el("span", "streak", "连胜 " + (r.streak || 0)));
+			row.appendChild(bottom);
+			row.addEventListener("click", function () {
+				Array.prototype.forEach.call(list.children, function (c) { c.classList.remove("active"); });
+				row.classList.add("active");
+				renderDetail(r);
+			});
+			list.appendChild(row);
+		});
+		if (!runs.length) {
+			var box = el("div", "empty-state");
+			box.appendChild(el("div", null, "还没有对局记录"));
+			box.appendChild(el("div", "sub", "在游戏里打完一局后，这里会自动出现。"));
+			document.getElementById("detail").innerHTML = "";
+			document.getElementById("detail").appendChild(box);
+			return;
+		}
+		list.firstChild.click();
+	}
+
+	renderList();
+
+	// 抽屉：默认收起，点按钮展开；选中一局后自动收起
+	(function () {
+		var btn = document.getElementById("drawerBtn");
+		var box = document.getElementById("list");
+
+		function setOpen(on) {
+			box.classList.toggle("open", on);
+			btn.textContent = on ? "记录 ◂" : "记录 ▸";
+		}
+		btn.addEventListener("click", function () { setOpen(!box.classList.contains("open")); });
+		document.addEventListener("keydown", function (e) {
+			if (e.key === "Escape") setOpen(false);
+		});
+	})();
+})();
+</script>
+</body>
+</html>

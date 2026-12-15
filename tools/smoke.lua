@@ -1,0 +1,218 @@
+-- RunArchive 冒烟测试：用假 API 把 main.lua 跑一遍
+-- 目的不是验证游戏内表现，而是抓「nil 索引 / 调不存在的函数 / 数据字段丢失」这类
+-- 只在运行时才炸的问题。用 fengari（Lua 5.3）执行。
+
+local MOD_PATH = os.getenv("RA_MAIN") or "main.lua"
+
+-- ==================== 假引擎 ====================
+local callbacks = {}
+
+ModCallbacks = setmetatable({}, { __index = function(_, k) return k end })
+
+function RegisterMod(name, version)
+	local m = { Name = name }
+	MOD = m
+	m.AddCallback = function(_, id, fn)
+		callbacks[id] = callbacks[id] or {}
+		table.insert(callbacks[id], fn)
+	end
+	m.SaveData = function(_, blob) CAPTURED = blob end
+	m.LoadData = function() return nil end
+	m.HasData = function() return false end
+	return m
+end
+
+Isaac = {}
+local fakeTime = 0
+function Isaac.GetTime() return fakeTime end
+function Isaac.GetFrameCount() return math.floor(fakeTime / 16) end
+function Isaac.GetPlayer() return PLAYER end
+function Isaac.GetRoomEntities() return ENTITIES end
+function Isaac.DebugString(s) print("[debug] " .. tostring(s)) end
+function Isaac.GetItemConfig()
+	return {
+		GetCollectible = function(_, id) return { Quality = 2, Type = 1, Name = "item" .. id } end,
+		GetTrinket = function(_, id) return { Name = "trinket" .. id } end,
+	}
+end
+function Isaac.GetTrinketConfig()
+	return { GetTrinket = function(_, id) return { Name = "trinket" .. id } end }
+end
+function Isaac.LoadModData() return "" end
+function Isaac.SaveModData() end
+function Isaac.GetChallenge() return 0 end
+function Isaac.GetPlayerTypeName(t) return "P" .. tostring(t) end
+
+-- 玩家
+local function playerObj()
+	local p = {
+		Damage = 5.0, MaxFireDelay = 10, TearRange = 260, MoveSpeed = 1.0,
+		ShotSpeed = 1.0, Luck = 0.0,
+		_type = 7,
+	}
+	function p:ToPlayer() return self end
+	function p:GetPlayerType() return self._type end
+	function p:GetHearts() return 6 end
+	function p:GetSoulHearts() return 0 end
+	function p:GetBlackHearts() return 0 end
+	function p:GetBoneHearts() return 0 end
+	function p:GetRottenHearts() return 0 end
+	function p:GetNumCoins() return 3 end
+	function p:GetNumBombs() return 1 end
+	function p:GetNumKeys() return 0 end
+	function p:GetTrinket(slot) return TRINKET_SLOTS[slot] or 0 end
+	function p:GetActiveItem() return 0 end
+	function p:HasPlayerForm() return false end
+	function p:GetEffects() return { HasCollectibleEffect = function() return false end } end
+	function p:HasTrinket(id)
+		for _, t in pairs(TRINKET_SLOTS) do if t == id then return true end end
+		return false
+	end
+	function p:HasCollectible(id)
+		return (COLLECTIBLE_OWNED[id] or 0) > 0
+	end
+	function p:GetCollectibleNum(id) return COLLECTIBLE_OWNED[id] or 0 end
+	return p
+end
+PLAYER = playerObj()
+TRINKET_SLOTS = {}
+COLLECTIBLE_OWNED = {}
+ENTITIES = {}
+
+-- 房间
+ROOM = {
+	kind = 1,          -- RoomType.ROOM_DEFAULT
+	backdrop = 1,      -- BackdropType.BASEMENT
+	clear = false,
+	bossId = 0,
+	bossId2 = 0,
+}
+function ROOM.GetType(self) return self.kind end
+function ROOM.GetBackdropType(self) return self.backdrop end
+function ROOM.IsClear(self) return self.clear end
+function ROOM.GetBossID(self) return self.bossId end
+function ROOM.GetSecondBossID(self) return self.bossId2 end
+function ROOM.GetFrameCount(self) return 100 end
+
+LEVEL = { stage = 1 }
+function LEVEL.GetStage(self) return self.stage end
+
+GAME = { level = LEVEL }
+function GAME.GetRoom() return ROOM end
+function GAME.GetLevel() return LEVEL end
+function GAME.GetSeeds(self) return { GetStartSeed = function() return 12345 end } end
+function GAME.IsDailyRun() return false end
+function GAME.IsGreedMode() return false end
+function GAME.Difficulty() return 1 end
+GAME.Difficulty = 1
+function Game() return GAME end
+
+Difficulty = { DIFFICULTY_NORMAL = 1 }
+
+-- 实体配置
+EntityConfig = { GetEntity = function() return nil end, GetPlayer = function() return nil end }
+PlayerType = setmetatable({}, { __index = function(_, k) return 999 end })
+PickupVariant = { PICKUP_COLLECTIBLE = 100, PICKUP_TRINKET = 350 }
+RoomType = { ROOM_DEFAULT = 1, ROOM_BOSS = 5, ROOM_SACRIFICE = 13, ROOM_DEVIL = 14 }
+PlayerForm = { PLAYERFORM_BABY = 7 }
+Keyboard = { KEY_F8 = 1 }
+Input = { IsButtonTriggered = function() return false end }
+
+-- 不碰真实文件
+io = { open = function() return nil end, popen = function() return nil end }
+os.getenv = os.getenv
+os.date = os.date
+
+-- ==================== 加载 mod ====================
+dofile(MOD_PATH)
+
+local function fire(id, ...)
+	local list = callbacks[id]
+	if not list then return end
+	for _, fn in ipairs(list) do
+		local ok, err = pcall(fn, MOD, ...)
+		if not ok then
+			error("回调 " .. id .. " 报错: " .. tostring(err), 0)
+		end
+	end
+end
+
+local function frames(n)
+	for _ = 1, n do
+		fakeTime = fakeTime + 16
+		fire("MC_POST_UPDATE")
+	end
+end
+
+print("== 开局 ==")
+fakeTime = 1000
+fire("MC_POST_GAME_STARTED", true)
+
+-- 起始房：普通人房，地下室
+ROOM.kind, ROOM.backdrop, ROOM.clear = 1, 1, true
+frames(15)
+
+-- 献祭房：背景是阴间(14)，绝对不能进路线
+ROOM.kind, ROOM.backdrop = 13, 14
+frames(20)
+
+-- 回普通房
+ROOM.kind, ROOM.backdrop = 1, 1
+frames(20)
+
+-- 下到地下室2
+LEVEL.stage = 2
+ROOM.kind, ROOM.backdrop = 1, 1
+fire("MC_POST_NEW_LEVEL", 2, 1)
+frames(15)
+
+-- Boss 房：有 Boss、未清
+ROOM.kind, ROOM.backdrop, ROOM.clear = 5, 1, false
+ROOM.bossId = 1
+ENTITIES = { { IsBoss = function() return true end, GetBossID = function() return 1 end, Type = 20, Variant = 0 } }
+frames(5)
+
+-- 拿一个道具：引擎 item queue 会拖 20 帧才真正加（旧逻辑只等 1 帧 → 漏记）
+fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 122 }, PLAYER)
+frames(20)
+COLLECTIBLE_OWNED[122] = 1
+frames(2)
+-- 商店里买不起：碰撞了但永远拿不到，超时后必须被丢掉
+fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 200 }, PLAYER)
+frames(700)
+-- 饰品
+fire("MC_PRE_PICKUP_COLLISION", { Variant = 350, SubType = 13 }, PLAYER)
+TRINKET_SLOTS[0] = 13
+frames(2)
+
+-- 清房 → 记 Boss
+ROOM.clear = true
+ENTITIES = {}
+frames(2)
+
+-- 被 Boss 打死
+ENTITIES = { { IsBoss = function() return true end, GetBossID = function() return 1 end, Type = 20, Variant = 0 } }
+frames(2)
+ENTITIES = {}
+fire("MC_ENTITY_TAKE_DMG", PLAYER, 1.0, 0,
+	{ Type = 20, Variant = 0, Entity = { GetBossID = function() return 1 end } }, 0)
+frames(1)
+fire("MC_POST_GAME_END", true)
+
+print("== 结果 ==")
+assert(CAPTURED, "没有抓到存档内容")
+print(CAPTURED)
+local f = {}
+for field in (CAPTURED:gmatch("[^\n]+")) do f[#f + 1] = field end
+local row = f[2]
+local cols = {}
+for field in (row .. "\t"):gmatch("(.-)\t") do cols[#cols + 1] = field end
+print(string.format("结果=%s 路线=%s Boss=%s 道具=%s 饰品=%s 死因=%s",
+	cols[7], cols[29], cols[21], cols[20], cols[33], cols[30]))
+if cols[20]:find("122:", 1, true) == nil then error("道具 122 没记上") end
+if cols[20]:find("200:", 1, true) ~= nil then error("买不起的道具不该记") end
+if cols[21] == "" then error("Boss 没记上") end
+if cols[30] == "" then error("死因没记上") end
+if cols[29] ~= "地下室1>地下室2" then error("路线不对（献祭房漏进来了？）：" .. cols[29]) end
+if cols[7] ~= "失败" then error("isGameOver=true 应该记失败，实际 " .. cols[7]) end
+print("全部断言通过")
