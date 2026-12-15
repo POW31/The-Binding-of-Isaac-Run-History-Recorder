@@ -74,7 +74,7 @@
 	.kv .k { color: var(--dim); }
 	.tag { display: inline-block; border: 1px solid var(--line); padding: 2px 8px; margin: 2px 5px 2px 0; font-size: 15px; }
 	.tag.boss { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px 2px 3px; }
-	.tag.boss img { width: 40px; height: 40px; image-rendering: pixelated; }
+	.tag.boss img { height: 40px; width: auto; max-width: 64px; image-rendering: pixelated; }
 	.route { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 4px 0 12px; }
 	.route .seg { border: 1px solid var(--line); padding: 2px 8px; font-size: 14px; }
 	.route .arrow { color: var(--dim); font-size: 16px; }
@@ -346,7 +346,7 @@
 	}
 
 	.headline { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-	.headline img { width: 72px; height: 72px; image-rendering: pixelated; }
+	.headline img { height: 72px; width: auto; max-width: 110px; image-rendering: pixelated; }
 	.picks { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
 	.picks .p { display: flex; align-items: center; gap: 4px; }
 	.picks img { width: 22px; height: 22px; image-rendering: pixelated; }

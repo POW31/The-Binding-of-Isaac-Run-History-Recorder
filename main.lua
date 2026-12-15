@@ -4,7 +4,7 @@
 -- under mods/RunArchive/records/ (only when io is available).
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "0.4.2"
+local MOD_VERSION = "0.4.3"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -1839,18 +1839,24 @@ local function floorName()
 	return backdrop and BACKDROP_NAMES[backdrop] or nil
 end
 
--- 层号直接用 LevelStage 的序号（1–8）；9 之后是特殊层，不加数字
-local function stageNo(stage)
+-- 楼层编号每章只有 I / II（1 或 2）：LevelStage 1=地下室I、2=地下室II、3=洞穴I、4=洞穴II…
+-- 1-8 是跨章的全局序号，不能直接当层号用（否则洞穴会写成"洞穴3"）。
+local function floorNo(stage)
 	if stage >= 1 and stage <= 8 then
-		return tostring(stage)
+		return tostring(((stage - 1) % 2) + 1)
 	end
 	return ""
 end
 
+-- 只能看 stage、不能看房间背景的楼层（虚空每间房背景是随机的）
+local STAGE_FIXED_NAMES = {
+	[12] = "虚空",
+	[13] = "家",
+}
+
 function pushRoute()
 	-- 每层只在「切层后的第一间普通房」采一次样：
-	-- 逐帧读背景会被恶魔房/献祭房/切层瞬间的临时背景带跑，路线就会
-	-- 写成「地窖1 › 阴间1 › 地窖1」。
+	-- 逐帧读背景会被恶魔房/献祭房/切层瞬间的临时背景带跑。
 	if not run or not run._needFloor then return end
 	if (run._floorDelay or 0) > 0 then
 		run._floorDelay = run._floorDelay - 1
@@ -1859,13 +1865,28 @@ function pushRoute()
 
 	local stage = 0
 	pcall(function()
-		stage = Game():GetLevel():GetStage()
+		local level = Game():GetLevel()
+		-- 贪婪模式的 stage 序号和普通模式不一致，Getter 会换算成普通楼层序号
+		local okAbs, abs = pcall(function() return level:GetAbsoluteStage() end)
+		if okAbs and type(abs) == "number" and abs >= 1 then
+			stage = abs
+		else
+			stage = level:GetStage()
+		end
 	end)
-	local name = floorName()
-	if not name then return end          -- 还没进普通房，下一帧再看
+
+	local name = STAGE_FIXED_NAMES[stage]
+	if not name then
+		name = floorName()                   -- 还没进普通房，下一帧再看
+		if not name then return end
+		name = name .. floorNo(stage)
+	end
 
 	run.route = run.route or {}
-	run.route[#run.route + 1] = name .. stageNo(stage)
+	-- 同层重开（忘了我 / 骰子房重置楼层）会再触发切层，别记成两段
+	if run.route[#run.route] ~= name then
+		run.route[#run.route + 1] = name
+	end
 	run._needFloor = false
 	run._floorDelay = 0
 end

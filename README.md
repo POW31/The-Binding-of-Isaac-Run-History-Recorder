@@ -139,14 +139,6 @@ npx fengari smoke.lua       # 假 API 跑一遍：开局/特殊房/切层/拾取
 | `.git/` | 版本库，上传器可能把它一起打包 |
 | `tools/node_modules/` | 依赖，几千个文件 |
 
-### 工坊描述模板
-
-```bbcode
-[size=5]对局档案 / RunArchive[/size]
-
-每局结束自动记录：角色、最终面板、拾取的道具、击败的 Boss（含耗时）、走过的楼层、死亡原因、胜负与连胜。
-没有前置 mod 依赖；装了 Mod Config Menu 会在菜单里多一个「对局档案」分类，没装改 records/config.txt。
-
 ### 改数据结构时注意
 
 - `records/runs.tsv` 一行一局、按列号读取（`deserialize`）。**只能往后追加列**，

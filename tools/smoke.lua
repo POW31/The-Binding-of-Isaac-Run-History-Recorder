@@ -96,6 +96,7 @@ function ROOM.GetFrameCount(self) return 100 end
 
 LEVEL = { stage = 1 }
 function LEVEL.GetStage(self) return self.stage end
+function LEVEL.GetAbsoluteStage(self) return self.stage end
 
 GAME = { level = LEVEL }
 function GAME.GetRoom() return ROOM end
@@ -166,6 +167,25 @@ ROOM.kind, ROOM.backdrop = 1, 1
 fire("MC_POST_NEW_LEVEL", 2, 1)
 frames(15)
 
+-- 洞穴 I / II：层号必须是 1、2（不能是 3、4）
+LEVEL.stage = 3
+ROOM.kind, ROOM.backdrop = 1, 4
+fire("MC_POST_NEW_LEVEL", 3, 1)
+frames(15)
+LEVEL.stage = 4
+fire("MC_POST_NEW_LEVEL", 4, 1)
+frames(15)
+-- 虚空：背景是随机的，只能靠 stage 认
+LEVEL.stage = 12
+ROOM.kind, ROOM.backdrop = 1, 16
+fire("MC_POST_NEW_LEVEL", 12, 1)
+frames(15)
+-- 家
+LEVEL.stage = 13
+ROOM.kind, ROOM.backdrop = 1, 50
+fire("MC_POST_NEW_LEVEL", 13, 1)
+frames(15)
+
 -- Boss 房：有 Boss、未清
 ROOM.kind, ROOM.backdrop, ROOM.clear = 5, 1, false
 ROOM.bossId = 1
@@ -213,6 +233,7 @@ if cols[20]:find("122:", 1, true) == nil then error("道具 122 没记上") end
 if cols[20]:find("200:", 1, true) ~= nil then error("买不起的道具不该记") end
 if cols[21] == "" then error("Boss 没记上") end
 if cols[30] == "" then error("死因没记上") end
-if cols[29] ~= "地下室1>地下室2" then error("路线不对（献祭房漏进来了？）：" .. cols[29]) end
+local want = "地下室1>地下室2>洞穴1>洞穴2>虚空>家"
+if cols[29] ~= want then error("路线不对：\n  期望 " .. want .. "\n  实际 " .. cols[29]) end
 if cols[7] ~= "失败" then error("isGameOver=true 应该记失败，实际 " .. cols[7]) end
 print("全部断言通过")
