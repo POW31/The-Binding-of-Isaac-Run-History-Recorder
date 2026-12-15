@@ -4,7 +4,7 @@
 -- under mods/RunArchive/records/ (only when io is available).
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "0.4.4"
+local MOD_VERSION = "0.4.5"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -270,6 +270,7 @@ local function serialize()
 			.. "\t" .. tostring(st.rotten or 0)
 			.. "\t" .. table.concat(r.finalTrinkets or {}, ",")
 			.. "\t" .. table.concat(r.finalActives or {}, ",")
+			.. "\t" .. table.concat(r.finalItems or {}, ",")
 	end
 	return table.concat(lines, "\n")
 end
@@ -359,6 +360,11 @@ local function deserialize(data)
 					finalActives = (function()
 						local list = {}
 						for seg in tostring(f[38] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
+						return list
+					end)(),
+					finalItems = (function()
+						local list = {}
+						for seg in tostring(f[39] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
 						return list
 					end)(),
 					forms = (function()
@@ -2432,6 +2438,21 @@ local function finalizeRun(result)
 					if entry.id == item then known = true break end
 				end
 				if not known then addItem(item) end
+			end
+		end
+
+		-- 被动道具的最终持有：四面骰 / 创世记 / 血誓 会把道具洗掉或吃掉，
+		-- 光靠"碰过台座"的记录对不上结算时的实际面板，这里按玩家身上真有的补一遍。
+		run.finalItems = {}
+		for id = 1, 900 do
+			local ok, has = pcall(function() return player:HasCollectible(id) end)
+			if ok and has then
+				run.finalItems[#run.finalItems + 1] = id
+				local known = false
+				for _, entry in ipairs(run.items or {}) do
+					if entry.id == id then known = true break end
+				end
+				if not known then addItem(id) end
 			end
 		end
 	end

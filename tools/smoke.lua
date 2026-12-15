@@ -219,6 +219,11 @@ TRINKET_SLOTS[0] = 13
 TRINKET_SLOTS[1] = 66
 ACTIVE_SLOTS[0] = 105
 ACTIVE_SLOTS[1] = 485
+COLLECTIBLE_OWNED[105] = 1
+COLLECTIBLE_OWNED[485] = 1
+-- 模拟"四面骰"：122 被洗掉了，另有一个没碰过台座的道具 456 直接出现在身上
+COLLECTIBLE_OWNED[122] = 0
+COLLECTIBLE_OWNED[456] = 1
 
 -- 被 Boss 打死
 ENTITIES = { { IsBoss = function() return true end, GetBossID = function() return 1 end, Type = 20, Variant = 0 } }
@@ -237,8 +242,8 @@ for field in (CAPTURED:gmatch("[^\n]+")) do f[#f + 1] = field end
 local row = f[2]
 local cols = {}
 for field in (row .. "\t"):gmatch("(.-)\t") do cols[#cols + 1] = field end
-print(string.format("结果=%s 路线=%s Boss=%s 道具=%s 饰品=%s 死因=%s 最终饰品=%s 最终主动=%s",
-	cols[7], cols[29], cols[21], cols[20], cols[33], cols[30], cols[37], cols[38]))
+print(string.format("结果=%s 路线=%s Boss=%s 道具=%s 饰品=%s 死因=%s 最终饰品=%s 最终主动=%s 最终道具=%s",
+	cols[7], cols[29], cols[21], cols[20], cols[33], cols[30], cols[37], cols[38], cols[39]))
 if cols[20]:find("122:", 1, true) == nil then error("道具 122 没记上") end
 if cols[20]:find("200:", 1, true) ~= nil then error("买不起的道具不该记") end
 if cols[21] == "" then error("Boss 没记上") end
@@ -248,4 +253,6 @@ if cols[29] ~= want then error("路线不对：\n  期望 " .. want .. "\n  实�
 if cols[7] ~= "失败" then error("isGameOver=true 应该记失败，实际 " .. cols[7]) end
 if cols[37] ~= "13,66" then error("最终饰品应为 13,66，实际 " .. cols[37]) end
 if cols[38] ~= "105,485" then error("最终主动应为 105,485，实际 " .. cols[38]) end
+if cols[39] ~= "105,456,485" then error("最终持有道具应为 105,456,485，实际 " .. cols[39]) end
+if cols[20]:find("456:", 1, true) == nil then error("没碰过台座但最终持有的 456 应该补进道具列表") end
 print("全部断言通过")

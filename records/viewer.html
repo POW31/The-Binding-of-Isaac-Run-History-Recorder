@@ -468,6 +468,7 @@
 			items: asArr(r.items), trinkets: asArr(r.trinkets), bosses: asArr(r.bosses),
 			finalTrinkets: asArr(r.finalTrinkets).map(Number),
 			finalActives: asArr(r.finalActives).map(Number),
+			finalItems: asArr(r.finalItems).map(Number),
 			stats: r.stats || {}
 		};
 	}
@@ -953,6 +954,9 @@
 			img.onerror = function () { img.style.display = "none"; };
 			box.appendChild(img);
 			box.appendChild(el("span", null, it.name + (it.count > 1 ? " x" + it.count : "")));
+			if (r.finalItems.indexOf(Number(it.id)) >= 0) {
+				box.appendChild(el("span", "final", "最终持有"));
+			}
 			items.appendChild(box);
 		});
 		if (!passives.length) items.appendChild(el("span", "empty", "无"));
