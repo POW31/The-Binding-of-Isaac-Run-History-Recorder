@@ -135,7 +135,7 @@
 	.ach.locked { opacity: .38; filter: grayscale(1); }
 
 	/* 斜向扫光（史诗 / 传奇 / 神话 共用） */
-	.ach.epic::after, .ach.ur::after {
+	.ach.epic::after {
 		content: ""; position: absolute; inset: -40%;
 		background: linear-gradient(var(--sw-angle, 115deg), transparent 46%,
 			rgba(255,255,255,var(--sw-alpha,.30)) 50%, transparent 54%);
@@ -158,7 +158,7 @@
 
 
 	/* 传奇：金色旋转描边 + 星点 */
-	.ach.legend, .ach.ur {
+	.ach.legend {
 		border: 2px solid transparent;
 		/* 金色描边在边框层流动，本体保持深色 */
 		background:
@@ -168,14 +168,14 @@
 		box-shadow: inset 0 0 18px rgba(245,197,66,.10), 0 0 16px rgba(245,197,66,.28);
 		animation: legend-flow 6s linear infinite;
 	}
-	.ach.legend .an, .ach.ur .an {
+	.ach.legend .an {
 		background: linear-gradient(90deg, #f7d774, #fff6cf, #f5c542, #fff6cf, #f7d774);
 		background-size: 260% 100%;
 		-webkit-background-clip: text; background-clip: text; color: transparent;
 		animation: legend-text 5.2s linear infinite;
 	}
-	.ach.legend .ar, .ach.ur .ar { color: #f5c542; }
-	.ach.legend::after, .ach.ur::after { animation-duration: 6s; opacity: .55; }
+	.ach.legend .ar { color: #f5c542; }
+	.ach.legend::after { animation-duration: 6s; opacity: .55; }
 	@keyframes legend-flow { to { background-position: 0 0, 320% 0; } }
 	@keyframes legend-text { to { background-position: 260% 0; } }
 
@@ -729,13 +729,11 @@
 		  test: function (r) { return hasItem(r, 656); } },
 		{ r: "myth", name: "中大奖了！！！", desc: "每局固定 1% 概率", detail: "多玩是对的，献给欧皇的你",
 		  test: function (r) { return luckyOnePercent(r); } },
-
-		// ---------- 传说 ----------
-		{ r: "ur", name: "自爆博士，对吗", desc: "获得「胎儿博士」", detail: "希望你不会被自己干掉",
+		{ r: "legend", name: "自爆博士，对吗", desc: "获得「胎儿博士」", detail: "希望你不会被自己干掉",
 		  test: function (r) { return hasItem(r, 52); } },
 	];
 
-	var RARITY = { epic: "史诗", legend: "传奇", myth: "神话", ur: "传说" };
+	var RARITY = { epic: "史诗", legend: "传奇", myth: "神话" };
 
 
 	var tipEl = null;
