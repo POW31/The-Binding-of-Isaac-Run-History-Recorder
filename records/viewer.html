@@ -86,6 +86,12 @@
 		border: 1px solid var(--line); padding: 2px 8px 2px 2px; background: #171722;
 	}
 	.item img { width: 36px; height: 36px; image-rendering: pixelated; }
+	.item .final {
+		margin: -2px -8px -2px 2px; padding: 0 8px; align-self: stretch;
+		display: flex; align-items: center;
+		border-left: 1px solid var(--line); background: rgba(245, 197, 66, .14);
+		color: #f5c542; font-size: 12px; white-space: nowrap;
+	}
 	.item.q1 { border-color: #4caf50; box-shadow: 0 0 6px rgba(76,175,80,.35); }
 	.item.q2 { border-color: #4a90e2; box-shadow: 0 0 6px rgba(74,144,226,.35); }
 	.item.q3 { border-color: #a855f7; box-shadow: 0 0 8px rgba(168,85,247,.45); }
@@ -423,7 +429,7 @@
 		var parts = [];
 		if (dm) parts.push(+dm[1] + "年" + (+dm[2]) + "月" + (+dm[3]) + "日");
 		if (clock) parts.push(clock);
-		if (r.day > 0) parts.push("第" + cnNum(r.day) + "局");
+		if (r.day > 0) parts.push("今日第" + cnNum(r.day) + "局");
 		return parts.join("，");
 	}
 
@@ -460,6 +466,8 @@
 			killer: r.killer,
 			route: asArr(r.route).map(fixFloor), forms: asArr(r.forms), shields: asArr(r.shields),
 			items: asArr(r.items), trinkets: asArr(r.trinkets), bosses: asArr(r.bosses),
+			finalTrinkets: asArr(r.finalTrinkets).map(Number),
+			finalActives: asArr(r.finalActives).map(Number),
 			stats: r.stats || {}
 		};
 	}
@@ -922,6 +930,9 @@
 				img.onerror = function () { img.style.display = "none"; };
 				box.appendChild(img);
 				box.appendChild(el("span", null, tr.name));
+				if (r.finalTrinkets.indexOf(Number(tr.id)) >= 0) {
+					box.appendChild(el("span", "final", "最终持有"));
+				}
 				tks.appendChild(box);
 			});
 			d.appendChild(tks);
@@ -958,6 +969,9 @@
 				im.onerror = function () { im.style.display = "none"; };
 				b.appendChild(im);
 				b.appendChild(el("span", null, it.name));
+				if (r.finalActives.indexOf(Number(it.id)) >= 0) {
+					b.appendChild(el("span", "final", "最终持有"));
+				}
 				abox.appendChild(b);
 			});
 			d.appendChild(abox);

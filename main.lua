@@ -4,7 +4,7 @@
 -- under mods/RunArchive/records/ (only when io is available).
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "0.4.3"
+local MOD_VERSION = "0.4.4"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -268,6 +268,8 @@ local function serialize()
 			.. "\t" .. tostring(st.black or 0)
 			.. "\t" .. tostring(st.bone or 0)
 			.. "\t" .. tostring(st.rotten or 0)
+			.. "\t" .. table.concat(r.finalTrinkets or {}, ",")
+			.. "\t" .. table.concat(r.finalActives or {}, ",")
 	end
 	return table.concat(lines, "\n")
 end
@@ -349,6 +351,16 @@ local function deserialize(data)
 					end)(),
 					black = tonumber(f[34]) or 0, bone = tonumber(f[35]) or 0,
 					rotten = tonumber(f[36]) or 0,
+					finalTrinkets = (function()
+						local list = {}
+						for seg in tostring(f[37] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
+						return list
+					end)(),
+					finalActives = (function()
+						local list = {}
+						for seg in tostring(f[38] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
+						return list
+					end)(),
 					forms = (function()
 						local list = {}
 						for seg in (f[31] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
@@ -2397,23 +2409,30 @@ local function finalizeRun(result)
 	-- 死亡原因只在本局真的结束时记；胜利/中断留空
 	run.killer = won and "" or killerLabel()
 
-	-- 饰品：活着的按身上的两格；死亡时饰品已掉落，退回到本局最后佩戴的 2 个
-	local live = {}
+	-- 最终持有：可以同时有多个（书包/背包多主动槽、妈妈挎包/肚脐多饰品槽）。
+	-- 只记"结算时还在身上"的，死亡时饰品已掉落，这里就为空，不加标记。
+	run.finalTrinkets = {}
+	run.finalActives = {}
 	if player then
-		for slot = 0, 1 do
-			local ok, trinket = pcall(function()
-				return player:GetTrinket(slot)
-			end)
+		for slot = 0, 3 do
+			local ok, trinket = pcall(function() return player:GetTrinket(slot) end)
+			trinket = tonumber(trinket)
 			if ok and trinket and trinket > 0 then
-				live[#live + 1] = { id = trinket, name = trinketName(trinket) }
+				run.finalTrinkets[#run.finalTrinkets + 1] = trinket
+				addTrinket(trinket)          -- 结算时还带着但中途没触发碰撞记录的，补进来
 			end
 		end
-	end
-	if #live > 0 then
-		run.trinkets = live
-	else
-		while #(run.trinkets or {}) > 2 do
-			table.remove(run.trinkets, 1)
+		for slot = 0, 2 do
+			local ok, item = pcall(function() return player:GetActiveItem(slot) end)
+			item = tonumber(item)
+			if ok and item and item > 0 then
+				run.finalActives[#run.finalActives + 1] = item
+				local known = false
+				for _, entry in ipairs(run.items or {}) do
+					if entry.id == item then known = true break end
+				end
+				if not known then addItem(item) end
+			end
 		end
 	end
 	run.stage = Game():GetLevel():GetStage()

@@ -1,7 +1,7 @@
 {
   "name": "runarchive-tools",
   "private": true,
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "dev checks for the RunArchive Isaac mod",
   "scripts": {
     "check": "node check.js ../main.lua",

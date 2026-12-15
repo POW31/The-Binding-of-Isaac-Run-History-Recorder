@@ -31,7 +31,9 @@ function Isaac.GetRoomEntities() return ENTITIES end
 function Isaac.DebugString(s) print("[debug] " .. tostring(s)) end
 function Isaac.GetItemConfig()
 	return {
-		GetCollectible = function(_, id) return { Quality = 2, Type = 1, Name = "item" .. id } end,
+		GetCollectible = function(_, id)
+			return { Quality = 2, Type = (ACTIVE_IDS[id] and 3) or 1, Name = "item" .. id }
+		end,
 		GetTrinket = function(_, id) return { Name = "trinket" .. id } end,
 	}
 end
@@ -61,7 +63,7 @@ local function playerObj()
 	function p:GetNumBombs() return 1 end
 	function p:GetNumKeys() return 0 end
 	function p:GetTrinket(slot) return TRINKET_SLOTS[slot] or 0 end
-	function p:GetActiveItem() return 0 end
+	function p:GetActiveItem(slot) return ACTIVE_SLOTS[slot or 0] or 0 end
 	function p:HasPlayerForm() return false end
 	function p:GetEffects() return { HasCollectibleEffect = function() return false end } end
 	function p:HasTrinket(id)
@@ -76,6 +78,8 @@ local function playerObj()
 end
 PLAYER = playerObj()
 TRINKET_SLOTS = {}
+ACTIVE_SLOTS = {}
+ACTIVE_IDS = { [105] = true, [485] = true }
 COLLECTIBLE_OWNED = {}
 ENTITIES = {}
 
@@ -210,6 +214,12 @@ ROOM.clear = true
 ENTITIES = {}
 frames(2)
 
+-- 结算时：妈妈挎包风格的 2 个饰品 + 书包风格的 2 个主动
+TRINKET_SLOTS[0] = 13
+TRINKET_SLOTS[1] = 66
+ACTIVE_SLOTS[0] = 105
+ACTIVE_SLOTS[1] = 485
+
 -- 被 Boss 打死
 ENTITIES = { { IsBoss = function() return true end, GetBossID = function() return 1 end, Type = 20, Variant = 0 } }
 frames(2)
@@ -227,8 +237,8 @@ for field in (CAPTURED:gmatch("[^\n]+")) do f[#f + 1] = field end
 local row = f[2]
 local cols = {}
 for field in (row .. "\t"):gmatch("(.-)\t") do cols[#cols + 1] = field end
-print(string.format("结果=%s 路线=%s Boss=%s 道具=%s 饰品=%s 死因=%s",
-	cols[7], cols[29], cols[21], cols[20], cols[33], cols[30]))
+print(string.format("结果=%s 路线=%s Boss=%s 道具=%s 饰品=%s 死因=%s 最终饰品=%s 最终主动=%s",
+	cols[7], cols[29], cols[21], cols[20], cols[33], cols[30], cols[37], cols[38]))
 if cols[20]:find("122:", 1, true) == nil then error("道具 122 没记上") end
 if cols[20]:find("200:", 1, true) ~= nil then error("买不起的道具不该记") end
 if cols[21] == "" then error("Boss 没记上") end
@@ -236,4 +246,6 @@ if cols[30] == "" then error("死因没记上") end
 local want = "地下室1>地下室2>洞穴1>洞穴2>虚空>家"
 if cols[29] ~= want then error("路线不对：\n  期望 " .. want .. "\n  实际 " .. cols[29]) end
 if cols[7] ~= "失败" then error("isGameOver=true 应该记失败，实际 " .. cols[7]) end
+if cols[37] ~= "13,66" then error("最终饰品应为 13,66，实际 " .. cols[37]) end
+if cols[38] ~= "105,485" then error("最终主动应为 105,485，实际 " .. cols[38]) end
 print("全部断言通过")
