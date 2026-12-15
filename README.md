@@ -96,22 +96,93 @@ RunArchive/
 
 ## 开发与测试
 
-改完 `main.lua` 后先跑两条本地检查（**改代码后必须完全重启游戏才会加载新代码**）：
+改完 `main.lua` 后先跑两条本地检查：
 
 ```bash
 cd tools
-npm install          # luaparse + fengari
+npm install                 # luaparse + fengari，只需一次
 node check.js ../main.lua   # Lua 5.1 语法校验
-npx fengari smoke.lua       # 用假 API 跑一遍：开局/特殊房/切层/拾取/Boss/死亡
+npx fengari smoke.lua       # 假 API 跑一遍：开局/特殊房/切层/拾取/Boss/死亡
 ```
 
-`smoke.lua` 会断言路线不串层、买不起的道具不记、拿到的必记、Boss 名、死因、胜负。
+`smoke.lua` 会断言：路线不串层、买不起的道具不记、拿到的必记（含 item queue 延迟）、Boss 名、死因、胜负。
 
-日志里可以确认当前跑的版本：
+**改完必须完全退出游戏再启动**（mod 只在启动时加载一次），然后在
+`文档\My Games\Binding of Isaac Repentance+\log.txt` 里确认：
 
 ```
-[RunArchive] v0.4.1 loaded
+[RunArchive] v0.4.2 loaded
 ```
+
+---
+
+## 维护与发布
+
+> 给以后的自己看：发新版、上创意工坊按下面清单走一遍，不会漏。
+
+### 发版前检查
+
+1. [ ] 改完代码，跑 `node check.js ../main.lua` + `npx fengari smoke.lua`，全部通过
+2. [ ] 开一局实机验证（尤其动了拾取 / Boss / 路线 / 结算的代码）
+3. [ ] 日志里确认版本号已生效、无 `Error in ... RunArchive/main.lua` 报错
+4. [ ] 三处版本号同步递增：`main.lua` 的 `MOD_VERSION`、`metadata.xml` 的 `<version>`、`tools/package.json` 的 `version`
+5. [ ] `CHANGELOG.md` 写一条（版本号 + 日期 + 改了什么、为什么）
+6. [ ] `git commit` 之后 `git push`（本机 `git config http.proxy` 指向本地代理，push 前先开代理）
+
+### 不该进仓库 / 不该进工坊包的东西
+
+这些是运行时产物，仓库已用 `.gitignore` 排除，**上传工坊前也要确认没有**：
+
+| 文件 | 为什么 |
+|---|---|
+| `records/runs.tsv` | 自己的真实对局记录 |
+| `records/records.js` | 同上，查看器用的导出 |
+| `records/config.txt` | 本机的开关/保留数设置 |
+| `.git/` | 版本库，上传器可能把它一起打包 |
+| `tools/node_modules/` | 依赖，几千个文件 |
+
+### 上传 Steam 创意工坊
+
+1. 把 mod 复制成一个**干净目录**（只留 `main.lua`、`metadata.xml`、`records/`、`resources/`、`README.md`、`CHANGELOG.md`、`NOTICE.txt`；去掉 `.git`、`tools`、上表三个文件）
+2. 运行 `The Binding of Isaac Rebirth\tools\ModUploader\ModUploader.exe`
+3. `Choose Mod` → 选干净目录里的 `metadata.xml`
+4. 填标题 / 描述 / 缩略图 / 可见性（Public）→ `Upload Mod`
+5. 上传成功后 `metadata.xml` 会自动多出 `<id>123456</id>`，把它提交回仓库
+6. 以后更新：重复步骤 1–4 覆盖即可（**版本号必须比上次高**，否则订阅者不会更新）
+
+注意事项：
+
+- 需要本人拥有游戏；家庭共享号上传会报 error 2 / 9
+- 描述是 Steam BBCode，**上限 8000 字符**，超了报 error 8
+- 订阅者安装后文件夹名是 `runarchive_<工坊id>`，所以代码里不写死目录（见 `resolveRecordDir`），**别改回去**
+- 工坊页的 `Change Notes` 建议不写，更新说明统一放 `CHANGELOG.md` 并链到仓库
+
+### 工坊描述模板
+
+```bbcode
+[size=5]对局档案 / RunArchive[/size]
+
+每局结束自动记录：角色、最终面板、拾取的道具、击败的 Boss（含耗时）、走过的楼层、死亡原因、胜负与连胜。
+没有前置 mod 依赖；装了 Mod Config Menu 会在菜单里多一个「对局档案」分类，没装改 records/config.txt。
+
+[h1]查看[/h1]
+- 游戏内按 F8 导出并打开浏览器（需 --luadebug 启动）
+- 或双击 records/export.bat
+
+[h1]致谢[/h1]
+- 字体：Fusion Pixel Font（作者 TakWolf，SIL OFL 1.1）
+- 中文资料：以撒的结合中文 Wiki (isaac.huijiwiki.com)
+
+源码 / 更新日志：[url=https://github.com/POW31/The-Binding-of-Isaac-Run-History-Recorder]GitHub[/url]
+```
+
+### 改数据结构时注意
+
+- `records/runs.tsv` 一行一局、按列号读取（`deserialize`）。**只能往后追加列**，
+  前 36 列的顺序不能动；新列读取处统一写 `f[N] or 默认值`，老记录才不会被读坏
+- `records.js` 的字段是查看器（`viewer.html`）在用的，加字段要同步给查看器默认值
+
+---
 
 ## 致谢
 
