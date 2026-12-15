@@ -1,7 +1,6 @@
 # 对局档案 / RunArchive
 
-《以撒的结合：忏悔+》的本地对局记录 mod。每局结束自动记下角色、面板、道具、Boss、路线、死因和连胜，
-之后在浏览器里翻着看，按各种条件筛、解成就。
+《以撒的结合：忏悔+》的本地对局记录 mod。还在因为看不到自己的爽局记录而惋惜吗？还在因为没有动力游玩而不愿游玩吗？这个mod可以解决这个问题！自动记录。
 
 **不需要任何前置 mod**（Mod Config Menu 是可选的）。
 
@@ -13,13 +12,13 @@
 |---|---|
 | 角色 / 模式 / 层数 | 起始角色、最终角色（堕化、角色变换都会体现）、普通/困难/贪婪/挑战/每日 |
 | 最终面板 | 伤害、射速、射程、弹速、移速、幸运、红/魂/黑/骨/腐心、硬币、炸弹、钥匙 |
-| 拾取的道具 | 含重复数量、品质；只记真正拿到手的（商店买不起不算） |
+| 拾取的道具 | 含重复数量、品质；|
 | 走过的 Boss | 中文名 + 该场耗时；被弹幕打死时能追到发射者 |
 | 路线 | 楼层序列，如 `地下室1 › 地下室2 › 洞穴1` |
 | 死亡原因 | 被谁打死；环境伤害记「陷阱 / 环境」 |
 | 结果 / 连胜 | 胜利 / 失败 / 中断；只有胜利加连胜，失败清零，中断不影响 |
 
-查看器（`records/viewer.html`）：按日期分组、看板、筛选、几十条自定义成就。
+查看器（`records/viewer.html`）：按日期分组、看板、筛选、几十条我精心制作的局内成就！
 
 - 游戏内按 **F8** 导出并打开浏览器（需要 `--luadebug` 启动）
 - 或者双击 `records\export.bat`（纯 PowerShell，不需要启动参数，适合普通启动的玩家）
@@ -29,7 +28,7 @@
 把整个文件夹放进：
 
 ```
-...\The Binding of Isaac Rebirth\mods\RunArchive\
+...\The Binding of Isaac Rebirth\mods\
 ```
 
 确认 `mods\RunArchive\metadata.xml` 直接可见，然后启动游戏、在 MODS 菜单里启用。
@@ -70,8 +69,6 @@ retain=2000   # 保留局数，50-10000
 - 联机 / 多人局只记录 1P。
 - 中途退出到主菜单记作「中断」：不加连胜，也不记死亡原因。
 - 没有 `--luadebug` 时 mod 没有 io 权限，`runs.tsv` / `config.txt` 不生效，走 `save1.dat` + 默认设置。
-- 死因里普通小怪目前只显示「敌人」（`EntityConfig` 需要 Repentogon，未装时拿不到小怪名；
-  Boss 和 火焰/炸弹/激光/怪液/环境特效 都有名字）。
 
 ## 目录结构
 
@@ -118,7 +115,7 @@ npx fengari smoke.lua       # 假 API 跑一遍：开局/特殊房/切层/拾取
 
 ## 维护与发布
 
-> 给以后的自己看：发新版、上创意工坊按下面清单走一遍，不会漏。
+> 给以后的自己看：发新版按下面清单走一遍，不会漏。
 
 ### 发版前检查
 
@@ -141,22 +138,6 @@ npx fengari smoke.lua       # 假 API 跑一遍：开局/特殊房/切层/拾取
 | `.git/` | 版本库，上传器可能把它一起打包 |
 | `tools/node_modules/` | 依赖，几千个文件 |
 
-### 上传 Steam 创意工坊
-
-1. 把 mod 复制成一个**干净目录**（只留 `main.lua`、`metadata.xml`、`records/`、`resources/`、`README.md`、`CHANGELOG.md`、`NOTICE.txt`；去掉 `.git`、`tools`、上表三个文件）
-2. 运行 `The Binding of Isaac Rebirth\tools\ModUploader\ModUploader.exe`
-3. `Choose Mod` → 选干净目录里的 `metadata.xml`
-4. 填标题 / 描述 / 缩略图 / 可见性（Public）→ `Upload Mod`
-5. 上传成功后 `metadata.xml` 会自动多出 `<id>123456</id>`，把它提交回仓库
-6. 以后更新：重复步骤 1–4 覆盖即可（**版本号必须比上次高**，否则订阅者不会更新）
-
-注意事项：
-
-- 需要本人拥有游戏；家庭共享号上传会报 error 2 / 9
-- 描述是 Steam BBCode，**上限 8000 字符**，超了报 error 8
-- 订阅者安装后文件夹名是 `runarchive_<工坊id>`，所以代码里不写死目录（见 `resolveRecordDir`），**别改回去**
-- 工坊页的 `Change Notes` 建议不写，更新说明统一放 `CHANGELOG.md` 并链到仓库
-
 ### 工坊描述模板
 
 ```bbcode
@@ -164,17 +145,6 @@ npx fengari smoke.lua       # 假 API 跑一遍：开局/特殊房/切层/拾取
 
 每局结束自动记录：角色、最终面板、拾取的道具、击败的 Boss（含耗时）、走过的楼层、死亡原因、胜负与连胜。
 没有前置 mod 依赖；装了 Mod Config Menu 会在菜单里多一个「对局档案」分类，没装改 records/config.txt。
-
-[h1]查看[/h1]
-- 游戏内按 F8 导出并打开浏览器（需 --luadebug 启动）
-- 或双击 records/export.bat
-
-[h1]致谢[/h1]
-- 字体：Fusion Pixel Font（作者 TakWolf，SIL OFL 1.1）
-- 中文资料：以撒的结合中文 Wiki (isaac.huijiwiki.com)
-
-源码 / 更新日志：[url=https://github.com/POW31/The-Binding-of-Isaac-Run-History-Recorder]GitHub[/url]
-```
 
 ### 改数据结构时注意
 
