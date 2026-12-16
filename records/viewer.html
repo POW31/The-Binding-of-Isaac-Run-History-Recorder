@@ -560,6 +560,18 @@
 	function hasTrinket(r, id) {
 		return (r.trinkets || []).some(function (t) { return Number(t.id) === Number(id); });
 	}
+	// 一局里打过的 Boss 名字列表：双 Boss / 超级撒但+天启四骑士 会记成「A+B+C」，这里拆开
+	function bossNameList(r) {
+		var out = [];
+		(r.bosses || []).forEach(function (b) {
+			var nm = (typeof b === "string") ? (b.split("@")[0] || "") : (b.name || "");
+			nm.split(/[+＋]/).forEach(function (p) {
+				p = p.trim();
+				if (p) out.push(p);
+			});
+		});
+		return out;
+	}
 	function bossSecs(r) {
 		return (r.bosses || []).map(function (b) { return Number(b.sec) || 0; });
 	}
@@ -709,7 +721,7 @@
 		{ r: "legend", name: "有点意思", desc: "在第一层（地下室1）死亡且角色为伊甸", detail: "难道是传说中的毒种？快去请神秘狸头人！",
 		  test: function (r) { return r.result !== "胜利" && Number(r.stage) === 1 && diedInBasement(r) && Number(r.charId) === 9; } },
 		{ r: "legend", name: "结束了？", desc: "击败「精神错乱」或「祸兽」", detail: "这里没有回主世界的传送门！快开下一把！",
-		  test: function (r) { return (r.bosses || []).some(function (b) { return b.name === "精神错乱" || b.name === "祸兽" || b.name === "野兽"; }); } },
+		  test: function (r) { return bossNameList(r).some(function (n) { return n === "精神错乱" || n === "祸兽" || n === "野兽"; }); } },
 		{ r: "legend", name: "星辰正在呼唤", desc: "获得过星象房道具", detail: "强大的实力，当然不包括某个第九行星！",
 		  test: function (r) { return inPlanet(r); } },
 		{ r: "legend", name: "以撒糕手", desc: "胜利且角色为游魂或堕化游魂", detail: "最喜欢饿啊的一集",
@@ -1110,7 +1122,8 @@
 
 	// 统计总览（页面上侧栏目）：总游玩局数、角色使用次数、终局 Boss 击败次数、成就总次数。
 	// 全部实时由当前记录算，不落盘 —— 清空记录后归零。
-	var END_BOSSES = ["祸兽", "精神错乱", "超级撒旦", "羔羊", "???"];
+	var END_BOSSES = ["祸兽", "精神错乱", "超级撒但", "羔羊", "???"];
+	var END_ALIAS = { "野兽": "祸兽", "超级撒旦": "超级撒但" };
 
 	function renderStatsPanel() {
 		var host = document.getElementById("statsPanel");
@@ -1168,8 +1181,8 @@
 		END_BOSSES.forEach(function (n) { kills[n] = 0; });
 		runs.forEach(function (raw) {
 			var seen = {};
-			(raw.bosses || []).forEach(function (b) {
-				var n = (typeof b === "string") ? (b.split("@")[0] || "") : (b.name || "");
+			bossNameList(raw).forEach(function (n) {
+				n = END_ALIAS[n] || n;
 				if (Object.prototype.hasOwnProperty.call(kills, n) && !seen[n]) {
 					kills[n]++;
 					seen[n] = true;
