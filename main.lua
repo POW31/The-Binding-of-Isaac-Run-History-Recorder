@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.4"
+local MOD_VERSION = "1.0.5"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2562,7 +2562,8 @@ finalizeRun = function(result)
 
 	if won then
 		state.streak = (state.streak or 0) + 1
-	elseif result == "失败" then
+	else
+		-- 失败和中断都清零连胜：不然快死时退回主菜单就能保住连胜
 		state.streak = 0
 	end
 	run.streak = state.streak

@@ -324,3 +324,21 @@ local r3 = newestRow(CAPTURED)
 if r3[7] ~= "失败" then error("继续游戏后该死，实际 " .. tostring(r3[7])) end
 if tonumber(r3[24]) < 10 then error("时长应 >= 10s，实际 " .. tostring(r3[24])) end
 print("中断 / 重开 / 短局 校验通过")
+
+-- 4) 中断清零连胜：先赢一局（连胜=1），再中途退出 → 连胜归零
+fire("MC_POST_GAME_STARTED", false)     -- 新一局
+frames(800)
+fire("MC_POST_GAME_END", false)         -- 通关（IsGameOver=false）
+local rWin = newestRow(CAPTURED)
+if rWin[7] ~= "胜利" then error("应为 胜利，实际 " .. tostring(rWin[7])) end
+if rWin[8] ~= "1" then error("胜利后连胜应为 1，实际 " .. tostring(rWin[8])) end
+fire("MC_POST_GAME_STARTED", false)     -- 新一局
+frames(800)
+fire("MC_POST_GAME_STARTED", false)     -- 中途退出（改成开新局）
+local rQuit = newestRow(CAPTURED)
+if rQuit[7] ~= "中断" then error("应为 中断，实际 " .. tostring(rQuit[7])) end
+if rQuit[8] ~= "0" then error("中断应清零连胜，实际 " .. tostring(rQuit[8])) end
+local hdr = {}
+for field in ((CAPTURED:match("^[^\n]+") or "") .. "\t"):gmatch("(.-)\t") do hdr[#hdr + 1] = field end
+if hdr[3] ~= "0" then error("存档表头里的连胜应为 0，实际 " .. tostring(hdr[3])) end
+print("中断清零连胜 校验通过")
