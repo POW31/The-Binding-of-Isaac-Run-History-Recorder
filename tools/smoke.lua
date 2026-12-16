@@ -42,7 +42,8 @@ function Isaac.GetTrinketConfig()
 end
 function Isaac.LoadModData() return "" end
 function Isaac.SaveModData() end
-function Isaac.GetChallenge() return 0 end
+CHALLENGE = 0
+function Isaac.GetChallenge() return CHALLENGE end
 function Isaac.GetPlayerTypeName(t) return "P" .. tostring(t) end
 
 -- 玩家
@@ -342,3 +343,55 @@ local hdr = {}
 for field in ((CAPTURED:match("^[^\n]+") or "") .. "\t"):gmatch("(.-)\t") do hdr[#hdr + 1] = field end
 if hdr[3] ~= "0" then error("存档表头里的连胜应为 0，实际 " .. tostring(hdr[3])) end
 print("中断清零连胜 校验通过")
+
+-- 5) 中断用旧局快照：新局把 player 重置后，旧局的道具/主动/最终持有不能被新局污染
+CHALLENGE = 0
+COLLECTIBLE_OWNED = {}; TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+COLLECTIBLE_OWNED[122] = 1
+COLLECTIBLE_OWNED[223] = 1
+ACTIVE_SLOTS[0] = 105
+frames(20)                                    -- 周期快照抓到旧局状态
+frames(700)                                   -- 玩够 10 秒，避免被短局丢弃
+fire("MC_PRE_GAME_EXIT", true)                -- 退出（此时 player 还是旧局）
+COLLECTIBLE_OWNED = { [721] = 1 }             -- 新局（挑战 45）重置玩家：只剩开局的错误技
+ACTIVE_SLOTS = {}
+fire("MC_POST_GAME_STARTED", false)           -- 旧局结算为中断
+frames(10)
+local q = newestRow(CAPTURED)
+if q[7] ~= "中断" then error("应为中断，实际 " .. tostring(q[7])) end
+if not q[39]:find("122", 1, true) or not q[39]:find("223", 1, true) then
+	error("旧局最终持有应为 122,223…，实际 " .. tostring(q[39]))
+end
+if q[39]:find("721", 1, true) then error("新局开局的错误技串进旧局最终持有：" .. tostring(q[39])) end
+if q[20]:find("721", 1, true) then error("新局开局的错误技串进旧局道具列表：" .. tostring(q[20])) end
+if q[26] ~= "105" then error("active 应为旧局的 105，实际 " .. tostring(q[26])) end
+print("中断快照隔离 校验通过")
+
+-- 6) 挑战 45：背景随机时路线按 stage 认；错误道具命名成 错误道具1/2
+LEVEL.stage = 1
+ROOM.kind, ROOM.backdrop, ROOM.clear = 1, 14, true   -- 背景被随机成「阴间」
+CHALLENGE = 45
+COLLECTIBLE_OWNED = {}
+fire("MC_POST_NEW_LEVEL", 1, 1)
+frames(15)
+-- 同层重开（遗忘药 / 骰子房 5 点）：再触发一次切层，路线应多记一段
+fire("MC_POST_NEW_LEVEL", 1, 1)
+frames(15)
+fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 4294967295 }, PLAYER)
+COLLECTIBLE_OWNED[4294967295] = 1
+frames(3)
+fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 4294967294 }, PLAYER)
+COLLECTIBLE_OWNED[4294967294] = 1
+frames(3)
+frames(800)
+fire("MC_POST_GAME_END", true)
+local c = newestRow(CAPTURED)
+if not c[29]:find("地下室1>地下室1", 1, true) or c[29]:find("阴间", 1, true) then
+	error("挑战45 路线应为 …地下室1>地下室1（同层重开记一段、不用随机背景），实际 " .. tostring(c[29]))
+end
+if not c[20]:find("错误道具1", 1, true) or not c[20]:find("错误道具2", 1, true) then
+	error("错误道具应命名为 错误道具1/2，实际 " .. tostring(c[20]))
+end
+print("挑战45 路线与错误道具命名 校验通过")

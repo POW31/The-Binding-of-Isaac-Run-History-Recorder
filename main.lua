@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.6"
+local MOD_VERSION = "1.0.7"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -228,6 +228,7 @@ local writeViewerData   -- forward declaration: finalizeRun uses it before its b
 local pushRoute         -- forward declaration: beginRun (below) calls it before its body
 local refreshEnabled    -- forward declaration: POST_GAME_STARTED calls it before its body
 local finalizeRun       -- forward declaration: POST_GAME_STARTED (中断) uses it before its body
+local captureSnapshot   -- forward declaration: POST_UPDATE / PRE_GAME_EXIT use it before its body
 
 -- 名字要进 TSV：制表符/换行/分隔符会把行结构撑坏，统一压平
 local function flat(text)
@@ -1683,11 +1684,29 @@ local function addTrinket(id)
 	run.trinkets[#run.trinkets + 1] = { id = id, name = trinketName(id) }
 end
 
+local GLITCHED_ID_MIN = 2147483648   -- 错误道具的乱码 id（如 4294967295）
+
 local function addItem(id)
 	if not run or not id or id <= 0 then
 		return
 	end
 	run.items = run.items or {}
+
+	if id >= GLITCHED_ID_MIN then
+		-- 错误技 / 挑战 45：道具是随机组合出来的「错误道具」，id 与名字都是乱码。
+		-- 统一按本局顺序编号成「错误道具1、2、3…」，不显示乱码名。
+		run.glitchedSeq = (run.glitchedSeq or 0) + 1
+		local seq = run.glitchedSeq
+		local kind = 0
+		pcall(function()
+			local cfg = Isaac.GetItemConfig():GetCollectible(id)
+			kind = (cfg and cfg.Type) or 0
+		end)
+		run.items[#run.items + 1] = { id = 1000000000 + seq, name = "错误道具" .. tostring(seq),
+			count = 1, quality = 0, kind = kind }
+		return
+	end
+
 	for _, entry in ipairs(run.items) do
 		if entry.id == id then
 			entry.count = (entry.count or 1) + 1
@@ -1887,6 +1906,21 @@ local STAGE_FIXED_NAMES = {
 	[13] = "家",
 }
 
+-- 挑战 45（错误技）整层背景/主题会被随机替换，房间背景认不出楼层，只能按 stage 用基础章名
+local STAGE_BASE_NAMES = {
+	[1] = "地下室", [2] = "地下室",
+	[3] = "洞穴", [4] = "洞穴",
+	[5] = "深牢", [6] = "深牢",
+	[7] = "子宫", [8] = "子宫",
+	[9] = "???",
+}
+
+local function isRandomThemeRun()
+	local challenge = 0
+	pcall(function() challenge = Isaac.GetChallenge() or 0 end)
+	return challenge == 45
+end
+
 pushRoute = function()
 	-- 每层只在「切层后的第一间普通房」采一次样：
 	-- 逐帧读背景会被恶魔房/献祭房/切层瞬间的临时背景带跑。
@@ -1910,16 +1944,18 @@ pushRoute = function()
 
 	local name = STAGE_FIXED_NAMES[stage]
 	if not name then
-		name = floorName()                   -- 还没进普通房，下一帧再看
-		if not name then return end
-		name = name .. floorNo(stage)
+		if isRandomThemeRun() and STAGE_BASE_NAMES[stage] then
+			name = STAGE_BASE_NAMES[stage] .. floorNo(stage)
+		else
+			name = floorName()                   -- 还没进普通房，下一帧再看
+			if not name then return end
+			name = name .. floorNo(stage)
+		end
 	end
 
 	run.route = run.route or {}
-	-- 同层重开（忘了我 / 骰子房重置楼层）会再触发切层，别记成两段
-	if run.route[#run.route] ~= name then
-		run.route[#run.route + 1] = name
-	end
+	-- 每触发一次切层 / 新开一层就记一段：遗忘药、骰子房 5 点重置本层（层数不变）也会记
+	run.route[#run.route + 1] = name
 	run._needFloor = false
 	run._floorDelay = 0
 end
@@ -2168,8 +2204,8 @@ local function flushPickups()
 			end
 			table.remove(pendingPickups, i)
 		elseif frame > p.deadline then
-			Isaac.DebugString(string.format("[RunArchive] pickup %s %d not acquired, dropped",
-				tostring(p.kind), p.id))
+			Isaac.DebugString(string.format("[RunArchive] pickup %s %s not acquired, dropped",
+				tostring(p.kind), tostring(p.id)))
 			table.remove(pendingPickups, i)
 		end
 	end
@@ -2261,6 +2297,12 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 		return
 	end
 	run.lastSeenMs = Isaac.GetTime()
+	-- 每 15 帧（约 0.25 秒）存一份玩家快照，退出时靠它结算旧局
+	local frame = Isaac.GetFrameCount()
+	if not run.snap or frame - (run.snapFrame or 0) >= 15 then
+		run.snap = captureSnapshot(Isaac.GetPlayer(0))
+		run.snapFrame = frame
+	end
 	pushRoute()
 	local room = Game():GetRoom()
 	if not room then
@@ -2309,7 +2351,7 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 	local ms = math.max(0, Isaac.GetTime() - (pending.enteredMs or Isaac.GetTime()))
 	local clock = string.format("%02d:%02d", math.floor(ms / 60000), math.floor(ms / 1000) % 60)
 	local name = (#pending.names > 0) and table.concat(pending.names, "+") or "未知Boss"
-	addBoss(string.format("%s@%s@%d@%d", name, clock, pending.kind or 0, math.floor(ms / 1000)))
+	addBoss(string.format("%s@%s@%s@%d", name, clock, tostring(pending.kind or 0), math.floor(ms / 1000)))
 end)
 
 mod:AddCallback(ModCallbacks.MC_POST_NEW_LEVEL, function()
@@ -2330,6 +2372,10 @@ mod:AddCallback(ModCallbacks.MC_POST_GAME_STARTED, function(_, isContinued)
 		return
 	end
 	if isContinued == true and run then
+		-- 继续游戏会重新加载当前楼层（POST_NEW_LEVEL 可能已经给 run 打了 _needFloor），
+		-- 这是同一层接着打，不是新楼层
+		run._needFloor = nil
+		run._floorDelay = nil
 		return
 	end
 	if run then
@@ -2432,13 +2478,85 @@ local function killerLabel()
 	return "敌人"
 end
 
+-- 玩家状态快照：最终持有的道具/主动/饰品、面板、血量、套装、护盾。
+-- 「中断」是在下一局开局时才结算的，那时新的 player 已经顶掉了旧局的 player，
+-- 直接读会拿到新局的开局状态（比如挑战 45 的初始 错误技），所以退出前先存快照。
+captureSnapshot = function(player)
+	if not player then
+		return nil
+	end
+	local function get(fn)
+		local ok, v = pcall(fn)
+		return ok and v or 0
+	end
+	local snap = { finalTrinkets = {}, finalActives = {}, finalItems = {}, forms = {}, shields = {} }
+
+	-- 饰品槽最多 4 个（挎包 / 肚脐），主动槽最多 3 个（书包 / 背包）
+	for slot = 0, 3 do
+		local ok, trinket = pcall(function() return player:GetTrinket(slot) end)
+		trinket = tonumber(trinket)
+		if ok and trinket and trinket > 0 then
+			snap.finalTrinkets[#snap.finalTrinkets + 1] = trinket
+		end
+	end
+	for slot = 0, 2 do
+		local ok, item = pcall(function() return player:GetActiveItem(slot) end)
+		item = tonumber(item)
+		if ok and item and item > 0 then
+			snap.finalActives[#snap.finalActives + 1] = item
+		end
+	end
+	-- 被动道具的最终持有：四面骰 / 创世记 / 血誓 / 骰子房 会把道具洗掉或吃掉，
+	-- 光靠"碰过台座"的记录对不上结算时的实际面板，这里按玩家身上真有的算。
+	for id = 1, 900 do
+		local ok, has = pcall(function() return player:HasCollectible(id) end)
+		if ok and has then
+			snap.finalItems[#snap.finalItems + 1] = id
+		end
+	end
+
+	snap.stage = Game():GetLevel():GetStage()
+	snap.stats = snapshotStats(player)
+	-- 只算能承伤的：已填充红心 + 魂心 + 黑心 + 骨心 + 腐心，金心不算
+	snap.heartsTotal = math.floor((
+		get(function() return player:GetHearts() end)
+		+ get(function() return player:GetSoulHearts() end)
+		+ get(function() return player:GetBlackHearts() end)
+		+ get(function() return player:GetBoneHearts() end)
+		+ get(function() return player:GetRottenHearts() end)) / 2)
+	snap.active = get(function() return player:GetActiveItem(0) end)
+	for f = 0, 20 do
+		local ok, has = pcall(function() return player:HasPlayerForm(f) end)
+		if ok and has then snap.forms[#snap.forms + 1] = f end
+	end
+	local okForm, hasBaby = pcall(function()
+		return player:HasPlayerForm(PlayerForm.PLAYERFORM_BABY)
+	end)
+	snap.baby = (okForm and hasBaby) and 1 or 0
+
+	-- 护盾：不算心，显示在最后一颗心右侧
+	local okM, hasM = pcall(function()
+		return player:GetEffects():HasCollectibleEffect(313)   -- 神圣屏障
+	end)
+	if okM and hasM then snap.shields[#snap.shields + 1] = "mantle" end
+	local okT, hasT = pcall(function() return player:HasTrinket(121) end)  -- 木十字架
+	if okT and hasT then snap.shields[#snap.shields + 1] = "cross" end
+	local ptype = get(function() return player:GetPlayerType() end)
+	if (ptype == 10 or ptype == 31) and #snap.shields == 0 then
+		snap.shields[#snap.shields + 1] = "mantle"
+	end
+	return snap
+end
+
 finalizeRun = function(result)
 	if not run or not state.enabled then
 		return
 	end
 
 	local won = result == "胜利"
-	pushRoute()
+	if result ~= "中断" then
+		pushRoute()          -- 中断时当前楼层已经是新局的，别往旧局路线上加
+	end
 	local player = Isaac.GetPlayer(0)
 
 	-- 时长：正常结束用当前时间，中断局用最后一次在游戏里的时间（避免把挂机在主菜单算进去）
@@ -2458,50 +2576,47 @@ finalizeRun = function(result)
 	-- 死亡原因只在「失败」时记；胜利 / 中断留空
 	run.killer = (result == "失败") and killerLabel() or ""
 
-	-- 最终持有：可以同时有多个（书包/背包多主动槽、妈妈挎包/肚脐多饰品槽）。
-	-- 只记"结算时还在身上"的，死亡时饰品已掉落，这里就为空，不加标记。
-	run.finalTrinkets = {}
-	run.finalActives = {}
-	if player then
-		for slot = 0, 3 do
-			local ok, trinket = pcall(function() return player:GetTrinket(slot) end)
-			trinket = tonumber(trinket)
-			if ok and trinket and trinket > 0 then
-				run.finalTrinkets[#run.finalTrinkets + 1] = trinket
-				addTrinket(trinket)          -- 结算时还带着但中途没触发碰撞记录的，补进来
-			end
-		end
-		for slot = 0, 2 do
-			local ok, item = pcall(function() return player:GetActiveItem(slot) end)
-			item = tonumber(item)
-			if ok and item and item > 0 then
-				run.finalActives[#run.finalActives + 1] = item
-				local known = false
-				for _, entry in ipairs(run.items or {}) do
-					if entry.id == item then known = true break end
-				end
-				if not known then addItem(item) end
-			end
-		end
-
-		-- 被动道具的最终持有：四面骰 / 创世记 / 血誓 会把道具洗掉或吃掉，
-		-- 光靠"碰过台座"的记录对不上结算时的实际面板，这里按玩家身上真有的补一遍。
-		run.finalItems = {}
-		for id = 1, 900 do
-			local ok, has = pcall(function() return player:HasCollectible(id) end)
-			if ok and has then
-				run.finalItems[#run.finalItems + 1] = id
-				local known = false
-				for _, entry in ipairs(run.items or {}) do
-					if entry.id == id then known = true break end
-				end
-				if not known then addItem(id) end
-			end
-		end
+	-- 快照：失败/胜利时 player 还是旧局，现场抓一份；中断时新局已经接管 player，
+	-- 只能用退出前存的 run.snap，否则会把新局的开局状态当成旧局结算。
+	local snap = nil
+	if result ~= "中断" then
+		snap = captureSnapshot(player)
 	end
-	run.stage = Game():GetLevel():GetStage()
-	run.stats = player and snapshotStats(player) or {}
-	if not won then
+	snap = snap or run.snap
+	if snap then
+		-- 最终持有：可以同时有多个（书包/背包多主动槽、妈妈挎包/肚脐多饰品槽）
+		run.finalTrinkets = snap.finalTrinkets
+		run.finalActives = snap.finalActives
+		run.finalItems = snap.finalItems
+		for _, id in ipairs(snap.finalTrinkets) do
+			addTrinket(id)                 -- 结算时还带着但途中没触发碰撞记录的，补进来
+		end
+		local function ensureItem(id)
+			for _, entry in ipairs(run.items or {}) do
+				if entry.id == id then return end
+			end
+			addItem(id)
+		end
+		for _, id in ipairs(snap.finalActives) do ensureItem(id) end
+		for _, id in ipairs(snap.finalItems) do ensureItem(id) end
+
+		run.stage = snap.stage
+		run.stats = snap.stats
+		run.heartsTotal = snap.heartsTotal
+		run.active = snap.active
+		run.forms = snap.forms
+		run.baby = snap.baby
+		run.shields = snap.shields
+	else
+		run.finalTrinkets, run.finalActives, run.finalItems = {}, {}, {}
+		run.stage = run.stage or 0
+		run.stats = {}
+		run.forms, run.shields = {}, {}
+		run.heartsTotal = run.heartsTotal or 0
+		run.active = run.active or 0
+		run.baby = run.baby or 0
+	end
+	if not won and run.stats then
 		-- 复活道具会留下 1 颗心，但本局仍算死亡，面板按 0 心记
 		run.stats.hearts = 0
 		run.stats.soul = 0
@@ -2516,44 +2631,6 @@ finalizeRun = function(result)
 		end
 	end
 	run.day = dayNum
-	if player then
-		local function get(fn)
-			local ok, v = pcall(fn)
-			return ok and v or 0
-		end
-		-- 只算能承伤的：已填充红心 + 魂心 + 黑心 + 骨心，金心不算
-		local half = get(function() return player:GetHearts() end)
-			+ get(function() return player:GetSoulHearts() end)
-			+ get(function() return player:GetBlackHearts() end)
-			+ get(function() return player:GetBoneHearts() end)
-			+ get(function() return player:GetRottenHearts() end)
-		run.heartsTotal = math.floor(half / 2)
-		run.active = get(function() return player:GetActiveItem(0) end)
-
-		run.forms = {}
-		for f = 0, 20 do
-			local ok, has = pcall(function() return player:HasPlayerForm(f) end)
-			if ok and has then run.forms[#run.forms + 1] = f end
-		end
-		local okForm, hasBaby = pcall(function()
-			return player:HasPlayerForm(PlayerForm.PLAYERFORM_BABY)
-		end)
-		run.baby = (okForm and hasBaby) and 1 or 0
-
-		-- 护盾：不算心，显示在最后一颗心右侧
-		local shields = {}
-		local okM, hasM = pcall(function()
-			return player:GetEffects():HasCollectibleEffect(313)   -- 神圣屏障
-		end)
-		if okM and hasM then shields[#shields + 1] = "mantle" end
-		local okT, hasT = pcall(function() return player:HasTrinket(121) end)  -- 木十字架
-		if okT and hasT then shields[#shields + 1] = "cross" end
-		local ptype = get(function() return player:GetPlayerType() end)
-		if ptype == 10 or ptype == 31 then
-			if #shields == 0 then shields[#shields + 1] = "mantle" end
-		end
-		run.shields = shields
-	end
 
 	if run.killer and run.killer ~= "" and run.killer:sub(1, 1) == "#" then
 		-- 旧存档里的 token（#TRAP / #MONSTRO）翻成中文
@@ -2573,6 +2650,11 @@ finalizeRun = function(result)
 	run.pendingBoss = nil
 	run._needFloor = nil
 	run._floorDelay = nil
+	run.snap = nil
+	run.snapFrame = nil
+	run.glitchedSeq = nil
+	run.exitFrame = nil
+	run.lastSeenMs = nil
 
 	table.insert(state.runs, 1, run)
 	local limit = currentRetain()
@@ -2595,6 +2677,8 @@ end
 mod:AddCallback(ModCallbacks.MC_PRE_GAME_EXIT, function()
 	if run then
 		run.exitFrame = Isaac.GetFrameCount()
+		local snap = captureSnapshot(Isaac.GetPlayer(0))
+		if snap then run.snap = snap end
 	end
 end)
 
