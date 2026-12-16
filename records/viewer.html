@@ -953,6 +953,7 @@
 		add("种子", r.seedStr || (r.seed != null ? r.seed : "-"));
 		add("层数", r.stage);
 		add("连胜", r.streak);
+		d.appendChild(kv);          // ← 之前忘了挂上去：时间/时长/种子/层数/连胜整块都没显示
 
 		var s = r.stats || {};
 
