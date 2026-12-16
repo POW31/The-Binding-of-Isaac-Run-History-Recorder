@@ -279,3 +279,48 @@ end
 if not js:find('"seedStr":"TEST SEED"', 1, true) then error("records.js 缺 seedStr") end
 print("records.js 字段校验通过")
 print("全部断言通过")
+
+-- ==================== 中断 / 重开 / 短局 ====================
+print("== 中断与重开 ==")
+local function rowCount(blob)
+	local n = 0
+	for _ in (blob or ""):gmatch("[^\n]+") do n = n + 1 end
+	return n - 1                      -- 去掉表头
+end
+-- 存档里新→旧排列，第 2 行（表头后第一行）是最新一局
+local function newestRow(blob)
+	local lines = {}
+	for line in (blob or ""):gmatch("[^\n]+") do lines[#lines + 1] = line end
+	local f = {}
+	for field in ((lines[2] or "") .. "\t"):gmatch("(.-)\t") do f[#f + 1] = field end
+	return f
+end
+
+assert(rowCount(CAPTURED) == 1, "初始应 1 条记录")
+
+-- 1) 长按 R 重开：只玩了 8 帧（<10s）→ 旧局不记，新局开始
+fire("MC_POST_GAME_STARTED", false)
+frames(8)
+fire("MC_POST_GAME_STARTED", false)
+if rowCount(CAPTURED) ~= 1 then error("不足 10 秒的中断不该记录，实际 " .. rowCount(CAPTURED)) end
+
+-- 2) 打够 12 秒后回主菜单再开新局：旧局应记成「中断」，且不带死因
+frames(800)                          -- 800 帧 ≈ 12.8s
+ENTITIES = {}
+fire("MC_POST_GAME_STARTED", false)
+frames(2)
+if rowCount(CAPTURED) ~= 2 then error("中断局应记录，实际 " .. rowCount(CAPTURED)) end
+local r2 = newestRow(CAPTURED)
+if r2[7] ~= "中断" then error("应为 中断，实际 " .. tostring(r2[7])) end
+if r2[30] ~= "" then error("中断不该带死因，实际 " .. tostring(r2[30])) end
+
+-- 3) 继续游戏（isContinued=true）：同一局接着算，不产生新记录
+frames(800)
+fire("MC_POST_GAME_STARTED", true)
+frames(10)
+fire("MC_POST_GAME_END", true)
+if rowCount(CAPTURED) ~= 3 then error("继续游戏后结算应只多 1 条，实际 " .. rowCount(CAPTURED)) end
+local r3 = newestRow(CAPTURED)
+if r3[7] ~= "失败" then error("继续游戏后该死，实际 " .. tostring(r3[7])) end
+if tonumber(r3[24]) < 10 then error("时长应 >= 10s，实际 " .. tostring(r3[24])) end
+print("中断 / 重开 / 短局 校验通过")

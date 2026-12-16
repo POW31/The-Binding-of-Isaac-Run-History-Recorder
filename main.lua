@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.3"
+local MOD_VERSION = "1.0.4"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -227,6 +227,7 @@ end
 local writeViewerData   -- forward declaration: finalizeRun uses it before its body
 local pushRoute         -- forward declaration: beginRun (below) calls it before its body
 local refreshEnabled    -- forward declaration: POST_GAME_STARTED calls it before its body
+local finalizeRun       -- forward declaration: POST_GAME_STARTED (中断) uses it before its body
 
 -- 名字要进 TSV：制表符/换行/分隔符会把行结构撑坏，统一压平
 local function flat(text)
@@ -665,6 +666,7 @@ local function beginRun()
 
 	run = {
 		startMs = Isaac.GetTime(),
+		lastSeenMs = Isaac.GetTime(),
 		startChar = startChar,
 		time = stamp(),
 		date = today,
@@ -2121,6 +2123,7 @@ end
 -- 真正 Adding collectible 要等 queue flush（可能拖到下一次切房），
 -- 所以不能在下一帧就下结论，要给一个窗口，拿到就记、超时才丢。
 local PICKUP_TIMEOUT = 600   -- 帧（约 10 秒）
+local MIN_RUN_SECONDS = 10   -- 不足 10 秒的对局不记录（防长按 R 刷记录）
 
 local pendingPickups = {}
 
@@ -2257,6 +2260,7 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 	if not run or not state.enabled then
 		return
 	end
+	run.lastSeenMs = Isaac.GetTime()
 	pushRoute()
 	local room = Game():GetRoom()
 	if not room then
@@ -2316,11 +2320,20 @@ mod:AddCallback(ModCallbacks.MC_POST_NEW_LEVEL, function()
 	end
 end)
 
-mod:AddCallback(ModCallbacks.MC_POST_GAME_STARTED, function()
+-- 开始 / 继续一局。isContinued=true 是「继续游戏」，同一局接着打；
+-- false 是新开一局 —— 长按 R 重开、回主菜单后重开、重开挑战都会走到这里，
+-- 此时如果还有没结算的旧局，按「中断」结算掉。
+mod:AddCallback(ModCallbacks.MC_POST_GAME_STARTED, function(_, isContinued)
 	refreshEnabled()
 	if not state.enabled then
 		run = nil
 		return
+	end
+	if isContinued == true and run then
+		return
+	end
+	if run then
+		finalizeRun("中断")
 	end
 	beginRun()
 end)
@@ -2419,7 +2432,7 @@ local function killerLabel()
 	return "敌人"
 end
 
-local function finalizeRun(result)
+finalizeRun = function(result)
 	if not run or not state.enabled then
 		return
 	end
@@ -2427,6 +2440,20 @@ local function finalizeRun(result)
 	local won = result == "胜利"
 	pushRoute()
 	local player = Isaac.GetPlayer(0)
+
+	-- 时长：正常结束用当前时间，中断局用最后一次在游戏里的时间（避免把挂机在主菜单算进去）
+	local endMs = Isaac.GetTime()
+	if result == "中断" and run.lastSeenMs then
+		endMs = run.lastSeenMs
+	end
+	local duration = math.floor(math.max(0, endMs - (run.startMs or endMs)) / 1000)
+	if duration < MIN_RUN_SECONDS then
+		Isaac.DebugString(string.format("[RunArchive] skip short run: %s %ds", tostring(result), duration))
+		run = nil
+		return
+	end
+	run.duration = duration
+
 	run.result = result
 	-- 死亡原因只在「失败」时记；胜利 / 中断留空
 	run.killer = (result == "失败") and killerLabel() or ""
@@ -2533,8 +2560,6 @@ local function finalizeRun(result)
 		run.killer = (run.killer == "#TRAP") and "陷阱 / 环境" or bossName(run.killer)
 	end
 
-	run.duration = math.floor(math.max(0, Isaac.GetTime() - (run.startMs or Isaac.GetTime())) / 1000)
-
 	if won then
 		state.streak = (state.streak or 0) + 1
 	elseif result == "失败" then
@@ -2561,28 +2586,20 @@ local function finalizeRun(result)
 	run = nil
 end
 
--- MC_POST_GAME_END 的 IsGameOver：true = 死亡，false = 通关（结局开始）。
--- 「退出到主菜单」有时也走这里且带 false，不区分就会把退出记成一次胜利，
--- 所以再看 POST_GAME_END 是不是紧跟 PRE_GAME_EXIT 来的。
-local exitFrame = nil
-
+-- 对局怎么结束：
+--   · 死亡 / 通关 → MC_POST_GAME_END：IsGameOver=true 记「失败」，false 记「胜利」
+--   · 中途退出（回主菜单、长按 R 重开、关掉）→ 只有 MC_PRE_GAME_EXIT，不会触发 POST_GAME_END。
+--     所以 PRE_GAME_EXIT 里只标记、不结算；之后没有 POST_GAME_END 而是开了新一局，
+--     由 MC_POST_GAME_STARTED(false) 把那局记成「中断」。
 mod:AddCallback(ModCallbacks.MC_PRE_GAME_EXIT, function()
-	exitFrame = Isaac.GetFrameCount()
+	if run then
+		run.exitFrame = Isaac.GetFrameCount()
+	end
 end)
 
 mod:AddCallback(ModCallbacks.MC_POST_GAME_END, function(_, isGameOver)
-	local result
-	if isGameOver == true then
-		result = "失败"
-	elseif exitFrame and (Isaac.GetFrameCount() - exitFrame) <= 3 then
-		result = "中断"
-	else
-		result = "胜利"
-	end
-	exitFrame = nil
-	finalizeRun(result)
+	finalizeRun(isGameOver == true and "失败" or "胜利")
 end)
-
 
 -- ==================== Mod Config Menu ====================
 local function registerMCM()
