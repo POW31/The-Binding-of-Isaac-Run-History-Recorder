@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.14"
+local MOD_VERSION = "1.0.15"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2490,7 +2490,7 @@ end
 -- 玩家状态快照：最终持有的道具/主动/饰品、面板、血量、套装、护盾。
 -- 「中断」是在下一局开局时才结算的，那时新的 player 已经顶掉了旧局的 player，
 -- 直接读会拿到新局的开局状态（比如挑战 45 的初始 错误技），所以退出前先存快照。
-captureSnapshot = function(player)
+captureSnapshot = function(player, ghostHint)
 	if not player then
 		return nil
 	end
@@ -2515,24 +2515,38 @@ captureSnapshot = function(player)
 			snap.finalActives[#snap.finalActives + 1] = item
 		end
 	end
+	-- 只算能承伤的：已填充红心 + 魂心 + 黑心 + 骨心 + 腐心，金心不算
+	local halfHearts = get(function() return player:GetHearts() end)
+		+ get(function() return player:GetSoulHearts() end)
+		+ get(function() return player:GetBlackHearts() end)
+		+ get(function() return player:GetBoneHearts() end)
+		+ get(function() return player:GetRottenHearts() end)
+	snap.heartsTotal = math.floor(halfHearts / 2)
+
+	-- 幽灵形态（下水道二白火 / 灵魂之石）：除游魂系外，活着且总血量归零 = 临时游魂态。
+	-- 这种形态会给一个临时的神圣屏障（313），但它不是捡到的道具，不能记进道具 / 最终持有。
+	local ptype = get(function() return player:GetPlayerType() end)
+	local dead = false
+	pcall(function() dead = player:IsDead() == true end)
+	local ghost = ghostHint == true
+	if not ghost and not dead and halfHearts == 0 and ptype ~= 10 and ptype ~= 31 then
+		ghost = true
+	end
+	snap.ghostForm = ghost
+
 	-- 被动道具的最终持有：四面骰 / 创世记 / 血誓 / 骰子房 会把道具洗掉或吃掉，
 	-- 光靠"碰过台座"的记录对不上结算时的实际面板，这里按玩家身上真有的算。
 	for id = 1, 900 do
-		local ok, has = pcall(function() return player:HasCollectible(id) end)
-		if ok and has then
-			snap.finalItems[#snap.finalItems + 1] = id
+		if not (ghost and id == 313) then
+			local ok, has = pcall(function() return player:HasCollectible(id) end)
+			if ok and has then
+				snap.finalItems[#snap.finalItems + 1] = id
+			end
 		end
 	end
 
 	snap.stage = Game():GetLevel():GetStage()
 	snap.stats = snapshotStats(player)
-	-- 只算能承伤的：已填充红心 + 魂心 + 黑心 + 骨心 + 腐心，金心不算
-	snap.heartsTotal = math.floor((
-		get(function() return player:GetHearts() end)
-		+ get(function() return player:GetSoulHearts() end)
-		+ get(function() return player:GetBlackHearts() end)
-		+ get(function() return player:GetBoneHearts() end)
-		+ get(function() return player:GetRottenHearts() end)) / 2)
 	snap.active = get(function() return player:GetActiveItem(0) end)
 	for f = 0, 20 do
 		local ok, has = pcall(function() return player:HasPlayerForm(f) end)
@@ -2543,14 +2557,13 @@ captureSnapshot = function(player)
 	end)
 	snap.baby = (okForm and hasBaby) and 1 or 0
 
-	-- 护盾：不算心，显示在最后一颗心右侧
+	-- 护盾：不算心，显示在最后一颗心右侧（幽灵形态的临时圣盾不算，游魂系自带圣盾代码在前）
 	local okM, hasM = pcall(function()
 		return player:GetEffects():HasCollectibleEffect(313)   -- 神圣屏障
 	end)
-	if okM and hasM then snap.shields[#snap.shields + 1] = "mantle" end
+	if okM and hasM and not ghost then snap.shields[#snap.shields + 1] = "mantle" end
 	local okT, hasT = pcall(function() return player:HasTrinket(121) end)  -- 木十字架
 	if okT and hasT then snap.shields[#snap.shields + 1] = "cross" end
-	local ptype = get(function() return player:GetPlayerType() end)
 	if (ptype == 10 or ptype == 31) and #snap.shields == 0 then
 		snap.shields[#snap.shields + 1] = "mantle"
 	end
@@ -2589,7 +2602,9 @@ finalizeRun = function(result)
 	-- 只能用退出前存的 run.snap，否则会把新局的开局状态当成旧局结算。
 	local snap = nil
 	if result ~= "中断" then
-		snap = captureSnapshot(player)
+		-- 死在幽灵形态里时，死亡后血量已清零认不出来，沿用死亡前快照的 ghostForm
+		local ghostHint = (result == "失败" and run.snap and run.snap.ghostForm == true)
+		snap = captureSnapshot(player, ghostHint)
 	end
 	snap = snap or run.snap
 	if snap then

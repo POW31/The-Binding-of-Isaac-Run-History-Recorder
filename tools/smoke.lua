@@ -55,8 +55,10 @@ local function playerObj()
 	}
 	function p:ToPlayer() return self end
 	function p:GetPlayerType() return self._type end
-	function p:GetHearts() return 6 end
-	function p:GetSoulHearts() return 0 end
+	HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
+	function p:GetHearts() return HEARTS_RED end
+	function p:GetSoulHearts() return SOUL_HALF end
+	function p:IsDead() return IS_DEAD end
 	function p:GetBlackHearts() return 0 end
 	function p:GetBoneHearts() return 0 end
 	function p:GetRottenHearts() return 0 end
@@ -398,3 +400,21 @@ if c[2] ~= "0" or c[40] ~= "" then
 	error("挑战局不该记种子，实际 seed=" .. tostring(c[2]) .. " seedStr=" .. tostring(c[40]))
 end
 print("挑战45 路线与错误道具命名 校验通过")
+
+-- 7) 幽灵形态（下水道二白火）：活着但血量为 0，临时给的 313 神圣屏障不算道具
+COLLECTIBLE_OWNED = { [313] = 1, [101] = 1 }
+ACTIVE_SLOTS = {}; TRINKET_SLOTS = {}
+HEARTS_RED, SOUL_HALF, IS_DEAD = 0, 0, false
+fire("MC_POST_GAME_STARTED", false)
+frames(20)                -- 周期快照抓到幽灵形态
+frames(700)               -- 超过 10 秒
+IS_DEAD = true            -- 死在幽灵形态里
+fire("MC_POST_GAME_END", true)
+local g = newestRow(CAPTURED)
+if g[20]:find("313", 1, true) or g[20]:find("神圣屏障", 1, true) then
+	error("幽灵形态的临时神圣屏障不该进道具列表：" .. tostring(g[20]))
+end
+if not g[39]:find("101", 1, true) then error("正常道具 101 应保留最终持有：" .. tostring(g[39])) end
+if g[39]:find("313", 1, true) then error("幽灵形态的临时圣盾不该进最终持有：" .. tostring(g[39])) end
+if g[32]:find("mantle", 1, true) then error("幽灵形态的临时圣盾不该标神圣屏障护盾：" .. tostring(g[32])) end
+print("幽灵形态临时圣盾 校验通过")
