@@ -1,8 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
 <metadata>
-	<name>对局档案</name>
-	<directory>runarchive</directory>
-	<description>对局档案 —— 记录每一局的角色、面板、道具与连胜。</description>
-	<version>1.0.11</version>
-	<visibility/>
+    <name>对局档案</name>
+    <directory>runarchive</directory>
+    <id>3857195431</id>
+    <description>对局档案 —— 记录每一局的角色、面板、道具与连胜。</description>
+    <version>1.0.12</version>
+    <visibility>Public</visibility>
+    <tag id="Lua"/>
+    <tag id="Tweaks"/>
 </metadata>
-
