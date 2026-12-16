@@ -120,6 +120,7 @@
 		border-left: 1px solid var(--line); background: rgba(245, 197, 66, .14);
 		color: #f5c542; font-size: 12px; white-space: nowrap;
 	}
+	.item .final.lost { background: rgba(154, 154, 176, .12); color: var(--dim); }
 	.item.q1 { border-color: #4caf50; box-shadow: 0 0 6px rgba(76,175,80,.35); }
 	.item.q2 { border-color: #4a90e2; box-shadow: 0 0 6px rgba(74,144,226,.35); }
 	.item.q3 { border-color: #a855f7; box-shadow: 0 0 8px rgba(168,85,247,.45); }
@@ -1066,8 +1067,12 @@
 			img.onerror = function () { img.style.display = "none"; };
 			box.appendChild(img);
 			box.appendChild(el("span", null, it.name + (it.count > 1 ? " x" + it.count : "")));
-			if (r.finalItems.indexOf(Number(it.id)) >= 0) {
-				box.appendChild(el("span", "final", "最终持有"));
+			// 被动道具不标「最终持有」，只把结算时已经不在身上的标成「非最终持有」
+			// （老的残缺记录没有 finalItems，就无法判断，不标）
+			if (r.finalItems.length && r.finalItems.indexOf(Number(it.id)) < 0) {
+				var lost = el("span", "final lost", "非最终持有");
+				lost.title = "拾取过，但结算时已不在身上（被洗掉 / 消耗 / 丢弃）";
+				box.appendChild(lost);
 			}
 			items.appendChild(box);
 		});
