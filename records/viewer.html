@@ -68,6 +68,13 @@
 	.row:hover { border-color: var(--line); }
 	.row.active { border-color: var(--gold); background: #23233a; }
 	.row .meta { color: var(--dim); font-size: 15px; }
+	.ach-stats { margin-top: 12px; padding-top: 10px; border-top: 2px solid var(--line); }
+	.ach-stats .k { color: var(--dim); font-size: 14px; margin-bottom: 6px; }
+	.ach-stat { display: flex; justify-content: space-between; gap: 10px; padding: 3px 6px; font-size: 15px; }
+	.ach-stat .an { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.ach-stat .cnt { flex: none; color: var(--gold); }
+	.ach-stat.legend .an { color: #f5c542; }
+	.ach-stat.myth .an { color: #ff8a8a; }
 	.win { color: var(--win); }
 	.lose { color: var(--lose); }
 	.kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 14px; margin: 10px 0; }
@@ -1078,6 +1085,32 @@
 		d.appendChild(bosses);
 	}
 
+	// 目录底部：每条成就「在所有记录里共获得过几次」，没获得过的不显示。
+	// 不单独存数据，实时从当前记录算 —— 清空记录后自然归零。
+	function renderAchStats(list) {
+		var counts = {};
+		runs.forEach(function (raw) {
+			var r = normRun(raw);
+			ACHIEVEMENTS.forEach(function (a) {
+				var ok = false;
+				try { ok = !!a.test(r); } catch (e) { ok = false; }
+				if (ok) counts[a.name] = (counts[a.name] || 0) + 1;
+			});
+		});
+		var got = ACHIEVEMENTS.filter(function (a) { return counts[a.name] > 0; });
+		if (!got.length) return;
+		var box = el("div", "ach-stats");
+		box.appendChild(el("div", "k", "成就总次数（已获得 " + got.length + " / " + ACHIEVEMENTS.length + "）"));
+		got.forEach(function (a) {
+			var row = el("div", "ach-stat " + a.r);
+			row.title = a.desc || "";
+			row.appendChild(el("span", "an", a.name));
+			row.appendChild(el("span", "cnt", "×" + counts[a.name]));
+			box.appendChild(row);
+		});
+		list.appendChild(box);
+	}
+
 	function renderList() {
 		var list = document.getElementById("list");
 		list.innerHTML = "";
@@ -1108,6 +1141,7 @@
 			document.getElementById("detail").appendChild(box);
 			return;
 		}
+		renderAchStats(list);
 		list.firstChild.click();
 	}
 
