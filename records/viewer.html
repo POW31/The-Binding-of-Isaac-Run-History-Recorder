@@ -68,13 +68,34 @@
 	.row:hover { border-color: var(--line); }
 	.row.active { border-color: var(--gold); background: #23233a; }
 	.row .meta { color: var(--dim); font-size: 15px; }
-	.ach-stats { margin-top: 12px; padding-top: 10px; border-top: 2px solid var(--line); }
-	.ach-stats .k { color: var(--dim); font-size: 14px; margin-bottom: 6px; }
-	.ach-stat { display: flex; justify-content: space-between; gap: 10px; padding: 3px 6px; font-size: 15px; }
-	.ach-stat .an { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.ach-stat .cnt { flex: none; color: var(--gold); }
-	.ach-stat.legend .an { color: #f5c542; }
-	.ach-stat.myth .an { color: #ff8a8a; }
+	/* 统计总览：顶部下拉面板（和「记录」侧栏同款缓动） */
+	.stats-shell { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .24s ease; max-width: 1440px; margin: 0 auto; }
+	.stats-shell.open { grid-template-rows: 1fr; }
+	.stats-shell > .stats-inner { overflow: hidden; min-height: 0; }
+	.stats-panel { background: var(--panel); border: 2px solid var(--line); padding: 12px 16px 14px; margin: 0 0 14px; }
+	.stats-panel .k { color: var(--dim); font-size: 14px; margin: 12px 0 6px; }
+	.stats-panel > .k:first-child { margin-top: 0; }
+	.stat-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 26px; }
+	.stat-big .num { font-size: 26px; color: var(--gold); }
+	.stat-big .lbl { color: var(--dim); font-size: 14px; margin-left: 4px; }
+	.stat-row { display: flex; flex-wrap: wrap; gap: 8px; }
+	.bchip {
+		display: inline-flex; align-items: center; gap: 6px;
+		border: 1px solid var(--line); padding: 2px 8px; background: #171722; font-size: 15px;
+	}
+	.bchip img { width: 28px; height: 28px; image-rendering: pixelated; }
+	.bchip .cnt { color: var(--gold); }
+	.bchip.zero { opacity: .45; }
+	/* 成就小框：只按稀有度上色，不加任何特效 */
+	.astat-box {
+		display: inline-flex; align-items: center; gap: 6px;
+		border: 1px solid var(--line); border-left-width: 3px;
+		padding: 2px 8px; background: #171722; font-size: 14px;
+	}
+	.astat-box .cnt { color: var(--gold); font-size: 13px; }
+	.astat-box.epic { border-color: #8b5cf6; color: #c4b5fd; }
+	.astat-box.legend { border-color: #f5c542; color: #f5c542; }
+	.astat-box.myth { border-color: #ef4444; color: #ff8fb0; }
 	.win { color: var(--win); }
 	.lose { color: var(--lose); }
 	.kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 14px; margin: 10px 0; }
@@ -381,8 +402,10 @@
 	<div class="topbar">
 		<h1>对局档案</h1>
 		<button class="drawer-btn" id="drawerBtn">记录 ▸</button>
+		<button class="drawer-btn" id="statsBtn">统计总览 ▾</button>
 	</div>
 	<div class="hint">数据来自同目录 records.js（游戏每次存记录时自动重写）。关闭游戏后双击本文件也能看。</div>
+	<div class="stats-shell" id="statsShell"><div class="stats-inner"><div class="stats-panel" id="statsPanel"></div></div></div>
 	<div class="wrap">
 		<div class="list" id="list"></div>
 		<div class="detail" id="detail"><span class="empty">选择左侧一局查看详情</span></div>
@@ -1085,9 +1108,85 @@
 		d.appendChild(bosses);
 	}
 
-	// 目录底部：每条成就「在所有记录里共获得过几次」，没获得过的不显示。
-	// 不单独存数据，实时从当前记录算 —— 清空记录后自然归零。
-	function renderAchStats(list) {
+	// 统计总览（页面上侧栏目）：总游玩局数、角色使用次数、终局 Boss 击败次数、成就总次数。
+	// 全部实时由当前记录算，不落盘 —— 清空记录后归零。
+	var END_BOSSES = ["祸兽", "精神错乱", "超级撒旦", "羔羊", "???"];
+
+	function renderStatsPanel() {
+		var host = document.getElementById("statsPanel");
+		host.innerHTML = "";
+		if (!runs.length) {
+			host.appendChild(el("span", "empty", "暂无记录"));
+			return;
+		}
+
+		var win = 0, lose = 0, quit = 0;
+		runs.forEach(function (r) {
+			if (r.result === "胜利") win++;
+			else if (r.result === "失败") lose++;
+			else if (r.result === "中断") quit++;
+		});
+		var top = el("div", "stat-big");
+		[["总游玩局数", runs.length], ["胜利", win], ["失败", lose], ["中断", quit]].forEach(function (p) {
+			var b = el("span");
+			b.appendChild(el("span", "num", String(p[1])));
+			b.appendChild(el("span", "lbl", p[0]));
+			top.appendChild(b);
+		});
+		host.appendChild(top);
+
+		// 角色使用次数（按最终角色记；同 id 同名合并）
+		var chars = {}, keys = [];
+		runs.forEach(function (raw) {
+			var r = normRun(raw);
+			var key = String(r.charId) + "|" + (r.char || "?");
+			if (!chars[key]) {
+				chars[key] = { charId: r.charId, name: r.char || "?", count: 0 };
+				keys.push(key);
+			}
+			chars[key].count++;
+		});
+		keys.sort(function (a, b) { return chars[b].count - chars[a].count; });
+		host.appendChild(el("div", "k", "角色使用次数（" + keys.length + "）"));
+		var crow = el("div", "stat-row");
+		keys.forEach(function (k) {
+			var c = chars[k];
+			var chip = el("span", "bchip");
+			var img = el("img");
+			img.src = ico("char_" + c.charId);
+			img.alt = "";
+			img.onerror = function () { img.style.display = "none"; };
+			chip.appendChild(img);
+			chip.appendChild(el("span", null, c.name));
+			chip.appendChild(el("span", "cnt", "×" + c.count));
+			crow.appendChild(chip);
+		});
+		host.appendChild(crow);
+
+		// 终局 Boss 击败次数
+		var kills = {};
+		END_BOSSES.forEach(function (n) { kills[n] = 0; });
+		runs.forEach(function (raw) {
+			var seen = {};
+			(raw.bosses || []).forEach(function (b) {
+				var n = (typeof b === "string") ? (b.split("@")[0] || "") : (b.name || "");
+				if (Object.prototype.hasOwnProperty.call(kills, n) && !seen[n]) {
+					kills[n]++;
+					seen[n] = true;
+				}
+			});
+		});
+		host.appendChild(el("div", "k", "终局 Boss 击败次数"));
+		var brow = el("div", "stat-row");
+		END_BOSSES.forEach(function (name) {
+			var chip = el("span", "bchip" + (kills[name] > 0 ? "" : " zero"));
+			chip.appendChild(el("span", null, name));
+			chip.appendChild(el("span", "cnt", "×" + kills[name]));
+			brow.appendChild(chip);
+		});
+		host.appendChild(brow);
+
+		// 成就总次数：没获得过的不显示
 		var counts = {};
 		runs.forEach(function (raw) {
 			var r = normRun(raw);
@@ -1098,17 +1197,20 @@
 			});
 		});
 		var got = ACHIEVEMENTS.filter(function (a) { return counts[a.name] > 0; });
-		if (!got.length) return;
-		var box = el("div", "ach-stats");
-		box.appendChild(el("div", "k", "成就总次数（已获得 " + got.length + " / " + ACHIEVEMENTS.length + "）"));
+		host.appendChild(el("div", "k", "成就总次数（已获得 " + got.length + " / " + ACHIEVEMENTS.length + "）"));
+		if (!got.length) {
+			host.appendChild(el("span", "empty", "暂无"));
+			return;
+		}
+		var arow = el("div", "stat-row");
 		got.forEach(function (a) {
-			var row = el("div", "ach-stat " + a.r);
-			row.title = a.desc || "";
-			row.appendChild(el("span", "an", a.name));
-			row.appendChild(el("span", "cnt", "×" + counts[a.name]));
-			box.appendChild(row);
+			var box = el("span", "astat-box " + a.r);
+			box.title = a.desc || "";
+			box.appendChild(el("span", null, a.name));
+			box.appendChild(el("span", "cnt", "×" + counts[a.name]));
+			arow.appendChild(box);
 		});
-		list.appendChild(box);
+		host.appendChild(arow);
 	}
 
 	function renderList() {
@@ -1141,24 +1243,31 @@
 			document.getElementById("detail").appendChild(box);
 			return;
 		}
-		renderAchStats(list);
 		list.firstChild.click();
 	}
 
 	renderList();
+	renderStatsPanel();
 
 	// 抽屉：默认收起，点按钮展开；选中一局后自动收起
 	(function () {
 		var btn = document.getElementById("drawerBtn");
 		var box = document.getElementById("list");
+		var sBtn = document.getElementById("statsBtn");
+		var sShell = document.getElementById("statsShell");
 
 		function setOpen(on) {
 			box.classList.toggle("open", on);
 			btn.textContent = on ? "记录 ◂" : "记录 ▸";
 		}
+		function setStatsOpen(on) {
+			sShell.classList.toggle("open", on);
+			sBtn.textContent = on ? "统计总览 ▴" : "统计总览 ▾";
+		}
 		btn.addEventListener("click", function () { setOpen(!box.classList.contains("open")); });
+		sBtn.addEventListener("click", function () { setStatsOpen(!sShell.classList.contains("open")); });
 		document.addEventListener("keydown", function (e) {
-			if (e.key === "Escape") setOpen(false);
+			if (e.key === "Escape") { setOpen(false); setStatsOpen(false); }
 		});
 	})();
 })();
