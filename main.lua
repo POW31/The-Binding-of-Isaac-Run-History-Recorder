@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.12"
+local MOD_VERSION = "1.0.13"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -441,7 +441,11 @@ local function loadState()
 		return
 	end
 
-	if not data then
+	if not data and not hasIo() then
+		-- 只有没有文件权限（没开 --luadebug）时才回退游戏的 ModData。
+		-- 有 io 时 runs.tsv 才是唯一数据源：新装 / 创意工坊订阅副本没有 runs.tsv 就该从空开始，
+		-- 否则会按 mod 名（RunArchive）把旧安装留在存档里的旧对局灌进来
+		-- （订阅后首次启动出现一堆 12-14 的旧记录就是这个原因）。
 		local ok, raw = pcall(function()
 			return mod:LoadData()
 		end)
