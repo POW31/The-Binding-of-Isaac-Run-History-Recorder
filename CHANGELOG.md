@@ -1,5 +1,31 @@
 # 更新日志
 
+## 1.0.0（2026-12-16）正式版
+
+第一个正式版（上创意工坊）。这一轮做的是**全面体检 + 修漏 + 精简**。
+
+**修复的问题**
+
+- **查看器「最终持有」标记一直没显示**：`writeViewerData` 没把 `finalTrinkets` / `finalActives` / `finalItems`
+  写进 `records.js`，查看器读到的永远是空数组；顺带让「以撒领域大神！」退化成全量饰品判定。
+  同样的漏字段在 `records/export.ps1` 里也有一份（用 `export.bat` 导出的人同样缺），两边都补上了。
+- **本局种子串恒为空**：`Seeds.Seed2String` 是**静态方法**，之前写成 `seeds:Seed2String(...)` 抛错被 pcall 吞掉。
+  现在走 `Seeds.Seed2String(seed)`，详情页显示游戏内 8 位种子；`export.ps1` 同步导出 `seedStr`。
+- **中断局也记了死亡原因**：`finalizeRun` 里写成了 `won and "" or killerLabel()`，中途退出会带上死因。
+  改为只在 `result == "失败"` 时记。
+- **`config.txt` 的 `retain` 回写旧值**：`writeConfigFile` 用的是 `state.retain`（不随 MCM 变），
+  改成 `currentRetain()`（并把函数提到调用点之前，之前那样其实会拿到 nil 全局）。
+- `export.ps1` 的行尾是损坏的双 CR（`\r\r\n`），已规范为 CRLF。
+
+**代码整理**
+
+- 删死代码：`callOr`、`takeViewerRequest`（MCM 没注册 OpenViewer，永远走不到）、`modeLabel` 里没用的 `stage`
+- 两个 `MC_POST_UPDATE` 合并成一个（同步开关 → 确认拾取 → 采样路线 → 扫 Boss 房）
+- 前向声明的函数改用赋值写法 `pushRoute = function()` / `refreshEnabled = function()`，不再像全局函数
+- `jsonString` 转义所有控制字符；`addItem` 对 `run.items` 判空；目录解析兼容绝对路径
+- `loadState` / `writeViewerData` 失败时写日志（之前完全静默）
+- 查看器：删未使用的 `fmtDate` / `isBasement`、合并重复的空列表分支、去掉详情里重复的「今日第 X 局」一行
+
 ## 0.4.8（2026-12-15）
 
 - 成就表跟作者更新后的模板对齐（92 条）：

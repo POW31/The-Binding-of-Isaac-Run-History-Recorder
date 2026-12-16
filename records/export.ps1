@@ -103,6 +103,22 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 		}
 	}
 
+	# 第 37-40 列：最终持有的饰品/主动/道具 id（逗号分隔）与种子串
+	$finalTrinkets = @()
+	if ($f.Count -ge 37 -and $f[36]) {
+		$finalTrinkets = @($f[36].Split(",") | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+	}
+	$finalActives = @()
+	if ($f.Count -ge 38 -and $f[37]) {
+		$finalActives = @($f[37].Split(",") | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+	}
+	$finalItems = @()
+	if ($f.Count -ge 39 -and $f[38]) {
+		$finalItems = @($f[38].Split(",") | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+	}
+	$seedStr = ""
+	if ($f.Count -ge 40) { $seedStr = [string]$f[39] }
+
 	$runs += [pscustomobject]@{
 		time     = $f[0]
 		date     = $dateVal
@@ -117,6 +133,7 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 		forms = $formsVal
 		shields = $shieldsVal
 		seed   = [long]$f[1]
+		seedStr = $seedStr
 		charId = [int]$f[2]
 		char   = $f[3]
 		mode   = $f[4]
@@ -132,6 +149,9 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 		items  = $items
 		bosses = $bosses
 		trinkets = $trinkets
+		finalTrinkets = $finalTrinkets
+		finalActives = $finalActives
+		finalItems = $finalItems
 	}
 }
 

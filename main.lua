@@ -1,10 +1,17 @@
--- Run Archive
--- Records every run (optional, toggled in Mod Config Menu) so past win streaks can be reviewed.
--- Data lives in two places: Isaac.SaveModData (works without io) and one JSON file per run
--- under mods/RunArchive/records/ (only when io is available).
+-- Run Archive / 对局档案
+-- 记录每一局的角色、面板、道具、Boss、路线、死亡原因与连胜，并用浏览器查看器展示。
+-- 存档两处：Isaac.SaveData（没有 io 也能用）和 mod 目录 records/ 下的文件（runs.tsv / records.js / config.txt）。
+--
+-- 结构：
+--   1. 目录定位与配置（resolveRecordDir / config.txt / MCM）
+--   2. 存档读写（TSV 序列化，一行一局）
+--   3. 对局缓冲与运行中采集（路线 / 道具 / Boss / 死因）
+--   4. 结算与导出（viewer 数据、F8）
+--   5. 菜单（MCM）与启动
+-- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "0.4.8"
+local MOD_VERSION = "1.0.0"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -122,24 +129,6 @@ local function loadConfigFile()
 	return found
 end
 
-local function writeConfigFile()
-	if not hasIo() then
-		return
-	end
-	pcall(function()
-		local f = io.open(CONFIG_FILE, "w")
-		if not f then
-			return
-		end
-		f:write("# 对局档案 设置（改完重启游戏生效）\n")
-		f:write("# enabled: 1 记录对局 / 0 关闭\n")
-		f:write("# retain: 保留局数，50-10000\n")
-		f:write("enabled=" .. (state.enabled and "1" or "0") .. "\n")
-		f:write("retain=" .. tostring(state.retain or DEFAULT_LIMIT) .. "\n")
-		f:close()
-	end)
-end
-
 -- 保留局数：MCM 优先，其次 config.txt，最后默认值
 local function currentRetain()
 	if ModConfigMenu and ModConfigMenu.Config and ModConfigMenu.Config[MCM_CAT] then
@@ -155,6 +144,24 @@ local function currentRetain()
 	return DEFAULT_LIMIT
 end
 
+local function writeConfigFile()
+	if not hasIo() then
+		return
+	end
+	pcall(function()
+		local f = io.open(CONFIG_FILE, "w")
+		if not f then
+			return
+		end
+		f:write("# 对局档案 设置（改完重启游戏生效）\n")
+		f:write("# enabled: 1 记录对局 / 0 关闭\n")
+		f:write("# retain: 保留局数，50-10000\n")
+		f:write("enabled=" .. (state.enabled and "1" or "0") .. "\n")
+		f:write("retain=" .. tostring(currentRetain()) .. "\n")
+		f:close()
+	end)
+end
+
 local function hasOs()
 	return type(os) == "table" and os.execute ~= nil
 end
@@ -165,7 +172,12 @@ end
 local function jsonString(str)
 	str = tostring(str)
 	str = str:gsub("\\", "\\\\"):gsub('"', '\\"')
-	str = str:gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+	str = str:gsub("%c", function(c)
+		if c == "\n" then return "\\n" end
+		if c == "\r" then return "\\r" end
+		if c == "\t" then return "\\t" end
+		return string.format("\\u%04x", c:byte())
+	end)
 	return '"' .. str .. '"'
 end
 
@@ -439,7 +451,10 @@ local function loadState()
 	end
 
 	if data and data ~= "" then
-		pcall(deserialize, data)
+		local ok, err = pcall(deserialize, data)
+		if not ok then
+			Isaac.DebugString("[RunArchive] loadState failed: " .. tostring(err))
+		end
 	end
 
 	-- Backfill for rows written before date/day existed: derive the date from the timestamp
@@ -553,16 +568,6 @@ local function playerLabel(playerType)
 	return "角色" .. tostring(playerType)
 end
 
-local function callOr(args, fallback)
-	local ok, value = pcall(function()
-		return Game()[args[1]](Game(), table.unpack(args, 2))
-	end)
-	if ok then
-		return value
-	end
-	return fallback
-end
-
 local function modeLabel()
 	local challenge = 0
 	pcall(function()
@@ -595,10 +600,6 @@ local function modeLabel()
 		label = "普通"
 	end
 
-	local stage = 0
-	pcall(function()
-		stage = Game():GetLevel():GetStage()
-	end)
 	return label
 end
 
@@ -642,7 +643,12 @@ local function beginRun()
 	pcall(function()
 		local seeds = Game():GetSeeds()
 		seed = seeds:GetStartSeed()
-		seedStr = tostring(seeds:Seed2String(seed) or "")
+		-- Seed2String 是静态方法：必须走 Seeds 表，seeds:Seed2String(...) 会抛错、seedStr 恒空
+		if Seeds and Seeds.Seed2String then
+			seedStr = tostring(Seeds.Seed2String(seed) or "")
+		elseif seeds.Seed2String then
+			seedStr = tostring(seeds.Seed2String(seed) or "")
+		end
 	end)
 
 	local today = ""
@@ -1679,6 +1685,7 @@ local function addItem(id)
 	if not run or not id or id <= 0 then
 		return
 	end
+	run.items = run.items or {}
 	for _, entry in ipairs(run.items) do
 		if entry.id == id then
 			entry.count = (entry.count or 1) + 1
@@ -1878,7 +1885,7 @@ local STAGE_FIXED_NAMES = {
 	[13] = "家",
 }
 
-function pushRoute()
+pushRoute = function()
 	-- 每层只在「切层后的第一间普通房」采一次样：
 	-- 逐帧读背景会被恶魔房/献祭房/切层瞬间的临时背景带跑。
 	if not run or not run._needFloor then return end
@@ -2243,11 +2250,14 @@ local function scanBosses(pending)
 	end
 end
 
+-- 每帧：同步 MCM 开关 → 确认拾取 → 采样本层路线 → 扫 Boss 房是否打完
 mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
+	refreshEnabled()
 	flushPickups()
 	if not run or not state.enabled then
 		return
 	end
+	pushRoute()
 	local room = Game():GetRoom()
 	if not room then
 		return
@@ -2418,8 +2428,8 @@ local function finalizeRun(result)
 	pushRoute()
 	local player = Isaac.GetPlayer(0)
 	run.result = result
-	-- 死亡原因只在本局真的结束时记；胜利/中断留空
-	run.killer = won and "" or killerLabel()
+	-- 死亡原因只在「失败」时记；胜利 / 中断留空
+	run.killer = (result == "失败") and killerLabel() or ""
 
 	-- 最终持有：可以同时有多个（书包/背包多主动槽、妈妈挎包/肚脐多饰品槽）。
 	-- 只记"结算时还在身上"的，死亡时饰品已掉落，这里就为空，不加标记。
@@ -2590,7 +2600,7 @@ local function registerMCM()
 		return "连胜 " .. tostring(state.streak or 0)
 	end)
 	ModConfigMenu.AddNumberSetting(MCM_CAT, nil, "Retain", 50, 10000, 50, DEFAULT_LIMIT, "保留局数")
-	ModConfigMenu.AddText(MCM_CAT, nil, "记录保存在 mods\\RunArchive\\records\\runs.tsv")
+	ModConfigMenu.AddText(MCM_CAT, nil, "记录保存在 mod 目录的 records\\runs.tsv")
 	ModConfigMenu.AddText(MCM_CAT, nil, "查看图表：双击 records\\export.bat")
 	ModConfigMenu.AddText(MCM_CAT, nil, "（或直接打开 records\\viewer.html）")
 	ModConfigMenu.AddText(MCM_CAT, nil, "F8：立即导出并在浏览器打开")
@@ -2626,9 +2636,12 @@ local function gameDir()
 end
 
 local function recordsAbsDir()
+	local rel = RECORD_DIR:gsub("/", "\\"):gsub("\\$", "")
+	if rel:match("^%a:") or rel:sub(1, 1) == "\\" then
+		return rel                       -- debug.getinfo 给的就是绝对路径
+	end
 	local dir = gameDir()
 	if dir then
-		local rel = RECORD_DIR:gsub("/", "\\"):gsub("\\$", "")
 		return dir .. "\\" .. rel
 	end
 	return nil
@@ -2644,7 +2657,7 @@ writeViewerData = function()
 		Isaac.DebugString("[RunArchive] no file access")
 		return
 	end
-	pcall(function()
+	local ok, err = pcall(function()
 		local list = {}
 		for _, r in ipairs(state.runs or {}) do
 			local st = r.stats or {}
@@ -2674,6 +2687,9 @@ writeViewerData = function()
 					bone = st.bone or 0, rotten = st.rotten or 0,
 					coins = st.coins, bombs = st.bombs, keys = st.keys },
 				items = r.items or {}, trinkets = r.trinkets or {}, bosses = bosses,
+				finalTrinkets = r.finalTrinkets or {},
+				finalActives = r.finalActives or {},
+				finalItems = r.finalItems or {},
 			}
 		end
 		local body = encodeJson(list)
@@ -2683,6 +2699,9 @@ writeViewerData = function()
 			f:close()
 		end
 	end)
+	if not ok then
+		Isaac.DebugString("[RunArchive] writeViewerData failed: " .. tostring(err))
+	end
 end
 
 local function openViewer()
@@ -2696,20 +2715,7 @@ local function openViewer()
 	Isaac.DebugString("[RunArchive] open viewer: " .. tostring(ok) .. " / " .. tostring(code) .. " / " .. cmd)
 end
 
-local function takeViewerRequest()
-	if not (ModConfigMenu and ModConfigMenu.Config) then
-		return
-	end
-	local cat = ModConfigMenu.Config[MCM_CAT]
-	if not cat or cat.OpenViewer ~= true then
-		return
-	end
-	cat.OpenViewer = false
-	writeViewerData()
-	openViewer()
-end
-
-function refreshEnabled()
+refreshEnabled = function()
 	local value = mcmEnabled()
 	if value == nil or value == state.enabled then
 		return
@@ -2764,15 +2770,6 @@ local function fixRecordNames()
 		writeViewerData()
 	end
 end
-
--- Route sampling: 背景类型只在房间加载完之后才对，POST_NEW_LEVEL 时还是旧层。
--- 顺便在这里同步 MCM 的开关（以前 refreshEnabled 定义了却没人调，开关点了没反应）。
-mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
-	refreshEnabled()
-	if run and state.enabled then
-		pushRoute()
-	end
-end)
 
 -- ==================== Boot ====================
 registerMCM()

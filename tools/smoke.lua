@@ -106,9 +106,10 @@ GAME = { level = LEVEL }
 function GAME.GetRoom() return ROOM end
 function GAME.GetLevel() return LEVEL end
 function GAME.GetSeeds(self)
-	return { GetStartSeed = function() return 12345 end,
-		Seed2String = function(_, x) return "TEST SEED" end }
+	return { GetStartSeed = function() return 12345 end }
 end
+-- Seed2String 是静态方法（Seeds.Seed2String），实例上没有
+Seeds = { Seed2String = function(x) return "TEST SEED" end }
 function GAME.IsDailyRun() return false end
 function GAME.IsGreedMode() return false end
 function GAME.Difficulty() return 1 end
@@ -127,7 +128,18 @@ Keyboard = { KEY_F8 = 1 }
 Input = { IsButtonTriggered = function() return false end }
 
 -- 不碰真实文件
-io = { open = function() return nil end, popen = function() return nil end }
+FILES = {}
+io = {
+	open = function(path, mode)
+		if mode == "w" then
+			local buf = {}
+			FILES[path] = buf
+			return { write = function(_, s) buf[#buf + 1] = s end, close = function() end }
+		end
+		return nil
+	end,
+	popen = function() return nil end,
+}
 os.getenv = os.getenv
 os.date = os.date
 
@@ -259,4 +271,11 @@ if cols[38] ~= "105,485" then error("最终主动应为 105,485，实际 " .. co
 if cols[39] ~= "105,456,485" then error("最终持有道具应为 105,456,485，实际 " .. cols[39]) end
 if cols[40] ~= "TEST SEED" then error("种子串应为 TEST SEED，实际 " .. cols[40]) end
 if cols[20]:find("456:", 1, true) == nil then error("没碰过台座但最终持有的 456 应该补进道具列表") end
+local js = table.concat(FILES["mods/RunArchive/records/records.js"] or {}, "")
+if js == "" then error("records.js 没写") end
+for _, frag in ipairs({ '"finalTrinkets":[13,66]', '"finalActives":[105,485]', '"finalItems":[105,456,485]' }) do
+	if not js:find(frag, 1, true) then error("records.js 缺字段 " .. frag) end
+end
+if not js:find('"seedStr":"TEST SEED"', 1, true) then error("records.js 缺 seedStr") end
+print("records.js 字段校验通过")
 print("全部断言通过")

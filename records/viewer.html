@@ -433,13 +433,6 @@
 		return parts.join("，");
 	}
 
-	function fmtDate(d) {
-		var m = /^(\d{4})(\d{2})(\d{2})$/.exec(d || "");
-		return m ? m[1] + "-" + m[2] + "-" + m[3] : (d || "");
-	}
-
-
-
 	// Lua 的 json.encode 会把空表写成 {}，这里统一成数组
 	function asArr(v) {
 		if (Array.isArray(v)) return v;
@@ -549,10 +542,6 @@
 	function isBasementFloor(name) {
 		name = name || "";
 		return name.indexOf("地下室") === 0 || name.indexOf("地窖") === 0 || name.indexOf("燃烧地下室") === 0;
-	}
-	// 出发层
-	function isBasement(r) {
-		return isBasementFloor((r.route || [])[0] || "");
 	}
 	// 死亡/结束所在层：必须看最后一层，否则「地窖1 → 下水道1 送死」会被算成死在地下室
 	function diedInBasement(r) {
@@ -981,7 +970,6 @@
 		});
 		d.appendChild(picks);
 
-		d.appendChild(el("div", "k", "今日第 " + (Number(r.day) > 0 ? cnNum(Number(r.day)) : "一") + " 局"));
 		if ((r.route || []).length) {
 			d.appendChild(el("div", "k", "路线"));
 			var routeBox = el("div", "route");
@@ -1093,10 +1081,6 @@
 	function renderList() {
 		var list = document.getElementById("list");
 		list.innerHTML = "";
-		if (!runs.length) {
-			list.appendChild(el("div", "empty", "暂无记录"));
-			return;
-		}
 		runs.forEach(function (r, i) {
 			var row = el("div", "row");
 
