@@ -4,7 +4,7 @@
 
 **不需要任何前置 mod**（Mod Config Menu 是可选的）。
 
-对应steam创意工坊也已发布：对局档案
+对应 Steam 创意工坊也已发布：[对局档案](https://steamcommunity.com/sharedfiles/filedetails/?id=3857195431)（工坊 ID：`3857195431`）
 
 ## 功能
 
