@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.8"
+local MOD_VERSION = "1.0.9"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -576,10 +576,7 @@ local function modeLabel()
 		challenge = Isaac.GetChallenge() or 0
 	end)
 
-	local daily, greed, hard = false, false, false
-	pcall(function()
-		daily = Game():IsDailyRun() == true
-	end)
+	local greed, hard = false, false
 	pcall(function()
 		greed = Game():IsGreedMode() == true
 	end)
@@ -588,9 +585,7 @@ local function modeLabel()
 	end)
 
 	local label
-	if daily then
-		label = "每日"
-	elseif challenge and challenge > 0 then
+	if challenge and challenge > 0 then
 		label = "挑战 " .. tostring(challenge)
 	elseif greed and hard then
 		label = "困难贪婪"

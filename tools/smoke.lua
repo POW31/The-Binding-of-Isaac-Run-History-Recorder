@@ -111,7 +111,6 @@ function GAME.GetSeeds(self)
 end
 -- Seed2String 是静态方法（Seeds.Seed2String），实例上没有
 Seeds = { Seed2String = function(x) return "TEST SEED" end }
-function GAME.IsDailyRun() return false end
 function GAME.IsGreedMode() return false end
 function GAME.Difficulty() return 1 end
 GAME.Difficulty = 1
