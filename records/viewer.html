@@ -563,7 +563,8 @@
 	// 一局里打过的 Boss 名字列表：双 Boss / 超级撒但+天启四骑士 会记成「A+B+C」，这里拆开
 	function bossNameList(r) {
 		var out = [];
-		(r.bosses || []).forEach(function (b) {
+		// 空表在 records.js 里会变成 {}（不是数组），统一走 asArr
+		asArr(r.bosses).forEach(function (b) {
 			var nm = (typeof b === "string") ? (b.split("@")[0] || "") : (b.name || "");
 			nm.split(/[+＋]/).forEach(function (p) {
 				p = p.trim();
