@@ -356,7 +356,8 @@ frames(700)                                   -- 玩够 10 秒，避免被短局
 fire("MC_PRE_GAME_EXIT", true)                -- 退出（此时 player 还是旧局）
 COLLECTIBLE_OWNED = { [721] = 1 }             -- 新局（挑战 45）重置玩家：只剩开局的错误技
 ACTIVE_SLOTS = {}
-fire("MC_POST_GAME_STARTED", false)           -- 旧局结算为中断
+CHALLENGE = 45
+fire("MC_POST_GAME_STARTED", false)           -- 旧局结算为中断；新开的这局是挑战 45
 frames(10)
 local q = newestRow(CAPTURED)
 if q[7] ~= "中断" then error("应为中断，实际 " .. tostring(q[7])) end
@@ -392,5 +393,8 @@ if not c[29]:find("地下室1>地下室1", 1, true) or c[29]:find("阴间", 1, t
 end
 if not c[20]:find("错误道具1", 1, true) or not c[20]:find("错误道具2", 1, true) then
 	error("错误道具应命名为 错误道具1/2，实际 " .. tostring(c[20]))
+end
+if c[2] ~= "0" or c[40] ~= "" then
+	error("挑战局不该记种子，实际 seed=" .. tostring(c[2]) .. " seedStr=" .. tostring(c[40]))
 end
 print("挑战45 路线与错误道具命名 校验通过")

@@ -950,8 +950,10 @@
 		}
 		add("时间", fmtFull(r));
 		add("本局时长", fmtDur(r.duration) || "—");
-		add("种子", r.seedStr || (r.seed != null ? r.seed : "-"));
-		add("层数", r.stage);
+		// 挑战局不记种子（不能输种子、每局随机），没有种子就不占一行
+		if (r.seedStr || Number(r.seed) > 0) {
+			add("种子", r.seedStr || r.seed);
+		}
 		add("连胜", r.streak);
 		d.appendChild(kv);          // ← 之前忘了挂上去：时间/时长/种子/层数/连胜整块都没显示
 

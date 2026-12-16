@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.10"
+local MOD_VERSION = "1.0.11"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -659,6 +659,16 @@ local function beginRun()
 	pcall(function()
 		startChar = Isaac.GetPlayer(0):GetPlayerType()
 	end)
+
+	-- 挑战模式不能输入种子、每局随机，记了也没法复现，直接不记
+	local challenge = 0
+	pcall(function()
+		challenge = Isaac.GetChallenge() or 0
+	end)
+	if challenge and challenge > 0 then
+		seed = 0
+		seedStr = ""
+	end
 
 	run = {
 		startMs = Isaac.GetTime(),
