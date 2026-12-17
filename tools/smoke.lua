@@ -466,3 +466,18 @@ if js3:find('"seedStr":', 1, true) then
 	error("不同安装的 ModData 不该被导入：" .. js3:sub(1, 120))
 end
 print("ModData 跨安装隔离 校验通过")
+
+-- 8c) 旧版（1.0.16 及以前）的 ModData 没 RA2 标记 → 也能救回（升级到 1.0.17 的玩家）
+local legacy = backup:gsub("^RA2\t[^\n]*\n", "")
+if legacy == backup then error("构造旧格式失败") end
+for k in pairs(callbacks) do callbacks[k] = nil end
+FILES = {}
+MODDATA_STORE = legacy
+dofile(MOD_PATH)
+local js4 = table.concat(FILES["mods/RunArchive/records/records.js"] or {}, "")
+local restored4 = 0
+for _ in js4:gmatch('"seedStr":') do restored4 = restored4 + 1 end
+if restored4 ~= backupRuns then
+	error("旧版无标记 ModData 应恢复 " .. backupRuns .. " 条，实际 " .. restored4)
+end
+print("旧版 ModData 恢复 校验通过")
