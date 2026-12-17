@@ -96,6 +96,12 @@
 	.astat-box.epic { border-color: #8b5cf6; color: #c4b5fd; }
 	.astat-box.legend { border-color: #f5c542; color: #f5c542; }
 	.astat-box.myth { border-color: #ef4444; color: #ff8fb0; }
+	/* 最高记录：每项一条，右侧标出是哪天哪一局 */
+	.stat-recs { display: flex; flex-direction: column; gap: 4px; }
+	.srec { display: flex; align-items: baseline; gap: 10px; padding: 3px 8px; border: 1px solid var(--line); background: #171722; font-size: 15px; }
+	.srec .rl { color: var(--dim); min-width: 120px; }
+	.srec .rv { color: var(--gold); }
+	.srec .rs { color: var(--dim); font-size: 13px; margin-left: auto; white-space: nowrap; }
 	.win { color: var(--win); }
 	.lose { color: var(--lose); }
 	.kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 14px; margin: 10px 0; }
@@ -1134,6 +1140,82 @@
 	var END_BOSSES = ["祸兽", "精神错乱", "超级撒但", "羔羊", "???", "究极贪婪", "究极大贪婪"];
 	var END_ALIAS = { "野兽": "祸兽", "超级撒旦": "超级撒但" };
 
+	// 记录来自哪一天哪一局：12月17日 · 今日第一局
+	function fmtWhen(r) {
+		var raw = r.date || ((/^(\d{8})-/.exec(r.time || "") || [])[1]) || "";
+		var dm = /^(\d{4})(\d{2})(\d{2})$/.exec(raw);
+		var parts = [];
+		if (dm) parts.push((+dm[2]) + "月" + (+dm[3]) + "日");
+		if (r.day > 0) parts.push("今日第" + cnNum(r.day) + "局");
+		else {
+			var clock = (/^\d+-(\d{2}:\d{2})/.exec(r.time || "") || [])[1];
+			if (clock) parts.push(clock);
+		}
+		return parts.join(" · ") || "—";
+	}
+
+	// 最高记录：某一项的极值（更大的胜出）
+	function bestMax(label, getter, fmt) {
+		var best = null;
+		runs.forEach(function (raw) {
+			var r = normRun(raw);
+			var v = Number(getter(r)) || 0;
+			if (best === null || v > best.v) best = { v: v, r: r };
+		});
+		if (!best || best.v <= 0) return { label: label, val: "—", src: "" };
+		return { label: label, val: fmt ? fmt(best.v) : String(best.v), src: fmtWhen(best.r) };
+	}
+
+	// 通关最短时长（只算胜利）
+	function bestShortestWin() {
+		var best = null;
+		runs.forEach(function (raw) {
+			var r = normRun(raw);
+			var d = Number(r.duration) || 0;
+			if (r.result !== "胜利" || d <= 0) return;
+			if (best === null || d < best.v) best = { v: d, r: r };
+		});
+		if (!best) return { label: "通关最短时间", val: "—", src: "" };
+		return { label: "通关最短时间", val: fmtDur(best.v), src: fmtWhen(best.r) };
+	}
+
+	// 某个品质（3 或 4）的道具数量最多的一局
+	function bestQuality(q) {
+		var label = q === 4 ? "最多四级道具数量" : "最多三级道具数量";
+		var best = null;
+		runs.forEach(function (raw) {
+			var r = normRun(raw);
+			var n = 0;
+			(r.items || []).forEach(function (it) { if (Number(it.quality) === q) n++; });
+			if (best === null || n > best.v) best = { v: n, r: r };
+		});
+		if (!best || best.v <= 0) return { label: label, val: "—", src: "" };
+		return { label: label, val: best.v + " 件", src: fmtWhen(best.r) };
+	}
+
+	function renderBestRecords(host) {
+		var rows = [
+			bestMax("最高攻击力", function (r) { return num(r, "damage"); }),
+			bestMax("最高射速", function (r) { return num(r, "tears"); }),
+			bestMax("最高射程", function (r) { return num(r, "range"); }),
+			bestMax("最高弹速", function (r) { return num(r, "shotspeed"); }),
+			bestMax("最高幸运", function (r) { return num(r, "luck"); }),
+			bestQuality(4),
+			bestQuality(3),
+			bestShortestWin()
+		];
+		host.appendChild(el("div", "k", "最高记录"));
+		var box = el("div", "stat-recs");
+		rows.forEach(function (it) {
+			var row = el("div", "srec");
+			row.appendChild(el("span", "rl", it.label));
+			row.appendChild(el("span", "rv", it.val));
+			if (it.src) row.appendChild(el("span", "rs", it.src));
+			box.appendChild(row);
+		});
+		host.appendChild(box);
+	}
+
 	function renderStatsPanel() {
 		var host = document.getElementById("statsPanel");
 		host.innerHTML = "";
@@ -1207,6 +1289,9 @@
 			brow.appendChild(chip);
 		});
 		host.appendChild(brow);
+
+		// 最高记录（各项极值 + 出自哪天哪一局）
+		renderBestRecords(host);
 
 		// 成就总次数：没获得过的不显示
 		var counts = {};
