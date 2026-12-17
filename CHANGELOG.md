@@ -1,5 +1,18 @@
 # 更新日志
 
+## 1.0.17（2026-12-17）
+
+- **修复创意工坊更新（或重新订阅）后玩家记录被清空**：更新工坊条目时 Steam 会重下整个 mod 文件夹，
+  `records/runs.tsv`、`records/records.js`、`config.txt` 都在里面，会被一起删掉。
+  现在 `ModData`（`data/runarchive/save1.dat`）里始终保存完整镜像并带安装目录标记（`RA2`）；
+  启动时如果 `runs.tsv` 丢失，就从 ModData 自动恢复并重建 `runs.tsv` 与 `records.js`。
+  - 旧版无标记的 ModData 也会识别恢复；不同安装（本地 `mods/RunArchive` 与工坊 `mods/runarchive_<id>`）的标记不会串数据
+  - 用 `清空记录.bat` 清空后，启动时会把 ModData 备份同步清空，旧记录不会复活
+  - 没有 io 权限的玩家本来就只走 ModData，不受影响
+- **查看器空记录崩溃修复**：0 条记录时 `records.js` 写的是 `window.RECORDS = {};`（Lua 空表），
+  查看器 `.slice()` 抛错整个页面不渲染；改为 `Array.isArray` 兜底。
+- 注：`records/config.txt` 仍在工坊文件夹内，工坊更新后会重置为默认设置。
+
 ## 1.0.16（2026-12-17）
 
 - 统计总览新增「最高记录」区块：最高攻击力 / 射速 / 射程 / 弹速 / 幸运、最多四级道具数量、最多三级道具数量、
