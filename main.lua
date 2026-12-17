@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.16"
+local MOD_VERSION = "1.0.17"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -394,6 +394,46 @@ local function deserialize(data)
 	end
 end
 
+-- ModData（游戏存档 data/runarchive/save1.dat）里存一份镜像：
+-- 创意工坊更新会重下整个 mod 文件夹，records/runs.tsv 会被删掉；ModData 不受影响，
+-- 启动时 runs.tsv 不见了就从它恢复。首行的目录标记用来区分不同安装
+-- （本地 mods/RunArchive vs 工坊 mods/runarchive_<id>），不会把别的安装的旧数据灌进来。
+local MODDATA_TAG = "RA2"
+
+local function saveModData(blob)
+	local payload = MODDATA_TAG .. "\t" .. RECORD_DIR .. "\n" .. blob
+	local ok = pcall(function()
+		mod:SaveData(payload)
+	end)
+	if not ok then
+		pcall(function()
+			Isaac.SaveModData(mod, payload)
+		end)
+	end
+end
+
+-- 返回 body, tag：tag == true 同一安装，false 其他安装，"legacy" 旧版无标记
+local function readModData()
+	local raw = nil
+	local ok, v = pcall(function() return mod:LoadData() end)
+	if ok and type(v) == "string" and v ~= "" then
+		raw = v
+	else
+		local ok2, v2 = pcall(function() return Isaac.LoadModData(mod) end)
+		if ok2 and type(v2) == "string" and v2 ~= "" then
+			raw = v2
+		end
+	end
+	if not raw or raw == "" then
+		return nil, nil
+	end
+	local tagDir, rest = raw:match("^" .. MODDATA_TAG .. "\t([^\r\n]*)\r?\n(.*)$")
+	if tagDir then
+		return rest, (tagDir == RECORD_DIR)
+	end
+	return raw, "legacy"
+end
+
 local function saveState()
 	local blob = serialize()
 
@@ -409,22 +449,14 @@ local function saveState()
 
 	Isaac.DebugString("[RunArchive] saved runs=" .. tostring(#(state.runs or {}))
 		.. " bytes=" .. tostring(#blob))
-
-	local okMethod = pcall(function()
-		mod:SaveData(blob)
-	end)
-	if not okMethod then
-		pcall(function()
-			Isaac.SaveModData(mod, blob)
-		end)
-	end
+	saveModData(blob)
 end
 
 local function loadState()
 	local data = nil
+	local restoredFromBackup = false
 
 	if hasIo() then
-		-- runs.tsv wins: it is what this build writes
 		pcall(function()
 			local f = io.open(RECORD_DIR .. "runs.tsv", "r")
 			if f then
@@ -432,28 +464,30 @@ local function loadState()
 				f:close()
 			end
 		end)
+		if data == nil then
+			-- runs.tsv 不在了（创意工坊更新会重下整个 mod 文件夹）：从 ModData 恢复
+			local body, tag = readModData()
+			if body and body ~= "" then
+				if tag == true or tag == "legacy" then
+					data = body
+					restoredFromBackup = true
+					Isaac.DebugString("[RunArchive] runs.tsv missing, restored from ModData")
+				else
+					Isaac.DebugString("[RunArchive] ignore ModData from another install")
+				end
+			end
+		end
+	else
+		-- 没有 io（没开 --luadebug）：ModData 是唯一的存档
+		data = readModData()
 	end
 
 	if data == "" then
-		-- runs.tsv 存在但为空：用户主动清空，不要再用旧存档回填
+		-- runs.tsv 存在但为空：用户主动清空。同步清掉 ModData，别让旧记录之后复活
 		state.runs = {}
 		state.streak = 0
+		if hasIo() then saveState() end
 		return
-	end
-
-	if not data and not hasIo() then
-		-- 只有没有文件权限（没开 --luadebug）时才回退游戏的 ModData。
-		-- 有 io 时 runs.tsv 才是唯一数据源：新装 / 创意工坊订阅副本没有 runs.tsv 就该从空开始，
-		-- 否则会按 mod 名（RunArchive）把旧安装留在存档里的旧对局灌进来
-		-- （订阅后首次启动出现一堆 12-14 的旧记录就是这个原因）。
-		local ok, raw = pcall(function()
-			return mod:LoadData()
-		end)
-		if ok and type(raw) == "string" and raw ~= "" then
-			data = raw
-		else
-			data = Isaac.LoadModData(mod)
-		end
 	end
 
 	if data and data ~= "" then
@@ -478,6 +512,11 @@ local function loadState()
 		else
 			counts[day] = math.max(counts[day], r.day)
 		end
+	end
+
+	-- 恢复出来的记录写回 runs.tsv；清空后的空状态也把 ModData 备份同步成空
+	if hasIo() and (restoredFromBackup or #(state.runs or {}) == 0) then
+		saveState()
 	end
 end
 

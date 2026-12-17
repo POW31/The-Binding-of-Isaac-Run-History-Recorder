@@ -421,7 +421,8 @@
 <script src="records.js"></script>
 <script>
 (function () {
-	var runs = (window.RECORDS || []).slice();
+	// Lua 空表会被编码成 {}（不是数组），空记录时直接当空数组，不然 .slice 会抛错
+	var runs = (Array.isArray(window.RECORDS) ? window.RECORDS : []).slice();
 
 	function ico(name) {
 		var inline = window.ICONS && window.ICONS[name];

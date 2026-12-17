@@ -59,7 +59,7 @@ retain=2000   # 保留局数，50-10000
 |---|---|
 | `records\runs.tsv` | 全部记录，纯文本，每次结算整文件重写 |
 | `records\records.js` | 给查看器用的同一份数据，每次结算 / F8 重写 |
-| `data\runarchive\save1.dat` | 游戏自己存的 Mod 存档，作为没有 io 权限时的兜底 |
+| `data\runarchive\save1.dat` | 游戏自己存的 Mod 存档：始终保存一份完整镜像（带安装目录标记）。没有 io 权限时它是唯一存档；有 io 时若 `runs.tsv` 被删（创意工坊更新会重下整个 mod 文件夹），启动时自动从它恢复并重建 `runs.tsv` / `records.js` |
 | `records\config.txt` | 设置（见上） |
 
 `viewer.html`、`export.bat` 等是静态文件，游戏不会改它们。
@@ -72,6 +72,7 @@ retain=2000   # 保留局数，50-10000
 - 联机 / 多人局只记录 1P。
 - 中途退出到主菜单记作「中断」：清零连胜，也不记死亡原因。
 - 没有 `--luadebug` 时 mod 没有 io 权限，`runs.tsv` / `config.txt` 不生效，走 `save1.dat` + 默认设置。
+- 创意工坊更新会重下整个 mod 文件夹（`records/` 里的运行数据被删）：记录会从 `save1.dat` 自动恢复；`records\config.txt` 会重置为默认值。
 
 ## 目录结构
 

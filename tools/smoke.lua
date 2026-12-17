@@ -9,6 +9,8 @@ local callbacks = {}
 
 ModCallbacks = setmetatable({}, { __index = function(_, k) return k end })
 
+MODDATA_STORE = nil
+
 function RegisterMod(name, version)
 	local m = { Name = name }
 	MOD = m
@@ -16,8 +18,12 @@ function RegisterMod(name, version)
 		callbacks[id] = callbacks[id] or {}
 		table.insert(callbacks[id], fn)
 	end
-	m.SaveData = function(_, blob) CAPTURED = blob end
-	m.LoadData = function() return nil end
+	-- ModData 现在是 RA2 带目录标记的备份；CAPTURED 仍保持纯 TSV 方便旧断言
+	m.SaveData = function(_, blob)
+		MODDATA_STORE = blob
+		CAPTURED = blob:match("^RA2\t[^\n]*\n(.*)$") or blob
+	end
+	m.LoadData = function() return MODDATA_STORE end
 	m.HasData = function() return false end
 	return m
 end
@@ -418,3 +424,45 @@ if not g[39]:find("101", 1, true) then error("正常道具 101 应保留最终�
 if g[39]:find("313", 1, true) then error("幽灵形态的临时圣盾不该进最终持有：" .. tostring(g[39])) end
 if g[32]:find("mantle", 1, true) then error("幽灵形态的临时圣盾不该标神圣屏障护盾：" .. tostring(g[32])) end
 print("幽灵形态临时圣盾 校验通过")
+
+
+-- ==================== 8) 创意工坊更新（mod 文件夹被重下）后从 ModData 恢复 ====================
+print("== 工坊更新后恢复 ==")
+local backup = MODDATA_STORE
+if not backup or not backup:match("^RA2\tmods/RunArchive/records/\n") then
+	error("ModData 应带 RA2 目录标记：" .. tostring(backup and backup:sub(1, 60)))
+end
+-- 统计备份里的记录数
+local backupRuns = 0
+for line in backup:gmatch("[^\n]+") do backupRuns = backupRuns + 1 end
+backupRuns = backupRuns - 2     -- RA2 标记行 + RA1 表头行
+
+local function reboot()
+	for k in pairs(callbacks) do callbacks[k] = nil end
+	FILES = {}
+	MODDATA_STORE = backup
+	dofile(MOD_PATH)
+end
+
+-- 8a) runs.tsv 不见了（工坊重下目录）、ModData 同一安装 → 恢复并写回 runs.tsv / records.js
+reboot()
+local js2 = table.concat(FILES["mods/RunArchive/records/records.js"] or {}, "")
+local restored = 0
+for _ in js2:gmatch('"seedStr":') do restored = restored + 1 end   -- 每局一次（boss 也有 time 字段，不能数 time）
+if restored ~= backupRuns or restored == 0 then
+	error("应从 ModData 恢复 " .. backupRuns .. " 条，实际 records.js 里 " .. restored)
+end
+local tsv2 = table.concat(FILES["mods/RunArchive/records/runs.tsv"] or {}, "")
+if not tsv2:match("^RA1") then error("恢复后应写回 runs.tsv") end
+print("ModData 恢复（同安装）校验通过，恢复 " .. restored .. " 条")
+
+-- 8b) ModData 来自别的安装（本地 mods/RunArchive 的旧数据）→ 不导入
+MODDATA_STORE = "RA2\tmods/other_install/records/\nRA1\t1\t0\nDATA\n"
+for k in pairs(callbacks) do callbacks[k] = nil end
+FILES = {}
+dofile(MOD_PATH)
+local js3 = table.concat(FILES["mods/RunArchive/records/records.js"] or {}, "")
+if js3:find('"seedStr":', 1, true) then
+	error("不同安装的 ModData 不该被导入：" .. js3:sub(1, 120))
+end
+print("ModData 跨安装隔离 校验通过")
