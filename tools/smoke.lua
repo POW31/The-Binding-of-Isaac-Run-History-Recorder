@@ -134,7 +134,7 @@ PlayerType = setmetatable({}, { __index = function(_, k) return 999 end })
 PickupVariant = { PICKUP_COLLECTIBLE = 100, PICKUP_TRINKET = 350 }
 RoomType = { ROOM_DEFAULT = 1, ROOM_BOSS = 5, ROOM_SACRIFICE = 13, ROOM_DEVIL = 14 }
 PlayerForm = { PLAYERFORM_BABY = 7 }
-Keyboard = { KEY_F8 = 1, KEY_B = 2, KEY_UP = 3, KEY_DOWN = 4, KEY_LEFT = 5, KEY_RIGHT = 6, KEY_ESCAPE = 7 }
+Keyboard = { KEY_F8 = 1, KEY_B = 2, KEY_UP = 3, KEY_DOWN = 4, KEY_LEFT = 5, KEY_RIGHT = 6, KEY_ESCAPE = 7, KEY_F7 = 8, KEY_TAB = 9 }
 TRIGGERED = {}
 Input = { IsButtonTriggered = function(key) return TRIGGERED[key] == true end }
 
@@ -513,61 +513,63 @@ end
 print("旧版 ModData 恢复 校验通过")
 
 
--- ==================== 9) 局内日记（B 键） ====================
-print("== 局内日记 ==")
+-- ==================== 9) 局内查看面板（F7） ====================
+print("== 局内查看面板 ==")
 TRIGGERED = {}
 DRAW_LOG = {}
 PAUSED = false
-ROOM.kind, ROOM.backdrop, ROOM.clear = 1, 1, true
+ROOM.kind, ROOM.backdrop, ROOM.clear = 1, 1, false   -- 不需要清场也能开
 IS_DEAD = false
 ENTITIES = {}
 PLAYER.ControlsEnabled = true
 
--- 正常清空房间按 B → 打开，渲染出标题与列表
-TRIGGERED[Keyboard.KEY_B] = true
+TRIGGERED[Keyboard.KEY_F7] = true
 fire("MC_POST_RENDER")
 TRIGGERED = {}
-if PLAYER.ControlsEnabled ~= false then error("打开日记应禁用玩家操作") end
+if PLAYER.ControlsEnabled ~= false then error("打开面板应禁用玩家操作") end
 local log = table.concat(DRAW_LOG, "|")
-if not log:find("对局档案 · 局内日记", 1, true) then error("日记标题没渲染：" .. log:sub(1, 160)) end
-if not log:find("记录（", 1, true) then error("日记没渲染记录列表") end
+if not log:find("对局档案", 1, true) then error("面板标题没渲染：" .. log:sub(1, 160)) end
+if not log:find("RUN ARCHIVE", 1, true) then error("面板副标没渲染") end
+if not log:find("概览", 1, true) then error("面板缺少栏目页签") end
+if not log:find("1 / ", 1, true) then error("面板缺少当前对局编号") end
+if not log:find("伤害", 1, true) or not log:find("射速", 1, true) then error("概览页缺少面板卡片") end
 
--- ← → 翻页：四页都能正常渲染
-local seenPages = {}
+-- Tab 切四个栏目
+local seen = {}
 for _ = 1, 4 do
 	DRAW_LOG = {}
 	fire("MC_POST_RENDER")
-	seenPages[table.concat(DRAW_LOG, "|")] = true
-	TRIGGERED[Keyboard.KEY_RIGHT] = true
+	seen[table.concat(DRAW_LOG, "|")] = true
+	TRIGGERED[Keyboard.KEY_TAB] = true
 	fire("MC_POST_RENDER")
 	TRIGGERED = {}
 end
 local all = ""
-for txt in pairs(seenPages) do all = all .. txt .. "\n" end
-for _, page in ipairs({ "总览", "路线 / Boss", "道具", "统计" }) do
-	if not all:find(page, 1, true) then error("日记缺少页面：" .. page) end
+for txt in pairs(seen) do all = all .. txt .. "\n" end
+for _, word in ipairs({ "路线 / Boss", "道具", "统计", "最高记录", "最快通关", "角色使用次数", "终局 Boss 击败次数" }) do
+	if not all:find(word, 1, true) then error("面板缺少内容：" .. word) end
 end
-if not all:find("最高记录", 1, true) then error("统计页缺少最高记录") end
-if not all:find("最高攻击力", 1, true) then error("统计页缺少最高攻击力") end
 
--- ↑ ↓ 选局不报错
-TRIGGERED[Keyboard.KEY_UP] = true
-fire("MC_POST_RENDER")
-TRIGGERED = { [Keyboard.KEY_DOWN] = true }
+-- ← → 换局
+DRAW_LOG = {}
+TRIGGERED[Keyboard.KEY_RIGHT] = true
 fire("MC_POST_RENDER")
 TRIGGERED = {}
+if not table.concat(DRAW_LOG, "|"):find("2 / ", 1, true) then
+	error("按 → 应切到第 2 条记录：" .. table.concat(DRAW_LOG, "|"):sub(1, 120))
+end
 
--- 按 B 关闭，恢复操作
-TRIGGERED[Keyboard.KEY_B] = true
+-- F7 关闭恢复操作
+TRIGGERED[Keyboard.KEY_F7] = true
 fire("MC_POST_RENDER")
 TRIGGERED = {}
-if PLAYER.ControlsEnabled ~= true then error("关闭日记应恢复玩家操作") end
+if PLAYER.ControlsEnabled ~= true then error("关闭面板应恢复玩家操作") end
 
--- 未清空的房间按 B 不打开
-ROOM.clear = false
-TRIGGERED[Keyboard.KEY_B] = true
+-- 打开后切层会自动关闭并恢复操作
+TRIGGERED[Keyboard.KEY_F7] = true
 fire("MC_POST_RENDER")
 TRIGGERED = {}
-if PLAYER.ControlsEnabled ~= true then error("未清场不该打开日记") end
-ROOM.clear = true
-print("局内日记 校验通过")
+if PLAYER.ControlsEnabled ~= false then error("应能再次打开面板") end
+fire("MC_POST_NEW_LEVEL", 2, 1)
+if PLAYER.ControlsEnabled ~= true then error("切层后应自动关闭面板并恢复操作") end
+print("局内查看面板 校验通过")
