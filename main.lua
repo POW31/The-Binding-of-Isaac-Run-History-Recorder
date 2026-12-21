@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.18"
+local MOD_VERSION = "1.0.19"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2897,7 +2897,556 @@ refreshEnabled = function()
 	end
 end
 
+-- ==================== 局内日记（B 键） ====================
+-- 在已清空的房间里按 B 打开/关闭；不暂停游戏，只暂时禁用玩家操作并固定在原地。
+-- 内容：历史对局列表（↑↓ 选局）+ 右侧 4 页（←→ 翻页）：总览 / 路线·Boss / 道具 / 统计。
+-- 不依赖浏览器、io 或前置 mod；中文字体用自带的 Fusion Pixel（resources/font/runfont.fnt）。
+local DIARY_PAGES = { "总览", "路线 / Boss", "道具", "统计" }
+local DIARY_S = 0.5
+
+local DIARY_C = {
+	text   = { 0.93, 0.91, 0.86, 1 },
+	dim    = { 0.58, 0.57, 0.67, 1 },
+	gold   = { 0.96, 0.80, 0.42, 1 },
+	win    = { 0.55, 0.88, 0.55, 1 },
+	lose   = { 0.95, 0.47, 0.42, 1 },
+	quit   = { 0.68, 0.68, 0.76, 1 },
+	panel  = { 0.075, 0.07, 0.11, 0.97 },
+	border = { 0.50, 0.42, 0.72, 1 },
+	line   = { 0.30, 0.27, 0.44, 1 },
+	sel    = { 0.22, 0.20, 0.35, 0.98 },
+}
+
+local diary = { open = false, sel = 1, page = 0, prevControls = true, font = nil, white = nil }
+
+do
+	local ok, err = pcall(function()
+		local modRoot = tostring(RECORD_DIR):gsub("\\", "/"):gsub("records/$", "")
+		if modRoot == "" then
+			modRoot = "mods/RunArchive/"
+		elseif modRoot:sub(-1) ~= "/" then
+			modRoot = modRoot .. "/"
+		end
+		local f = Font()
+		f:Load(modRoot .. "resources/font/runfont.fnt")
+		if f.IsLoaded and not f:IsLoaded() then
+			Isaac.DebugString("[RunArchive] diary font not loaded: " .. modRoot .. "resources/font/runfont.fnt")
+		else
+			diary.font = f
+		end
+		local s = Sprite()
+		s:Load("gfx/ui/white.anm2", true)
+		diary.white = s
+	end)
+	if not ok then
+		Isaac.DebugString("[RunArchive] diary UI init failed: " .. tostring(err))
+	end
+end
+
+local UI_ENT_PROJECTILE = (EntityType and EntityType.ENTITY_PROJECTILE) or 9
+local UI_ENT_BOMB = (EntityType and EntityType.ENTITY_BOMB) or 4
+
+local function diaryRect(x, y, w, h, col)
+	if not diary.white then return end
+	diary.white.Color = KColor(col[1], col[2], col[3], col[4] or 1)
+	diary.white.Scale = Vector(w / 4, h / 4)
+	diary.white:Render(Vector(x, y))
+end
+
+local function diaryText(x, y, text, col, scale)
+	text = tostring(text or "")
+	scale = scale or DIARY_S
+	col = col or DIARY_C.text
+	if diary.font then
+		diary.font:DrawStringScaledUTF8(text, x, y, scale, scale,
+			KColor(col[1], col[2], col[3], col[4] or 1), 0, false)
+	else
+		Isaac.RenderScaledText(text, x, y, scale, scale, col[1], col[2], col[3], col[4] or 1)
+	end
+end
+
+local function diaryTextW(text, scale)
+	scale = scale or DIARY_S
+	if diary.font and diary.font.GetStringWidthUTF8 then
+		local ok, w = pcall(function() return diary.font:GetStringWidthUTF8(tostring(text)) end)
+		if ok and w then return w * scale end
+	end
+	return #tostring(text) * 6 * scale
+end
+
+local function diaryChars(s)
+	local out = {}
+	for ch in tostring(s):gmatch("[%z\1-\127\194-\244][\128-\191]*") do out[#out + 1] = ch end
+	return out
+end
+
+local function diaryWrap(text, maxW, scale)
+	local lines, cur = {}, ""
+	for _, ch in ipairs(diaryChars(text)) do
+		if ch == "\n" then
+			lines[#lines + 1] = cur
+			cur = ""
+		else
+			local try = cur .. ch
+			if cur ~= "" and diaryTextW(try, scale) > maxW then
+				lines[#lines + 1] = cur
+				cur = ch
+			else
+				cur = try
+			end
+		end
+	end
+	if cur ~= "" or #lines == 0 then lines[#lines + 1] = cur end
+	return lines
+end
+
+local function diaryDayText(r)
+	local raw = r.date or ""
+	if raw == "" then raw = tostring(r.time or ""):sub(1, 8) end
+	local _, m, d = tostring(raw):match("^(%d%d%d%d)(%d%d)(%d%d)$")
+	local clock = tostring(r.time or ""):match("^%d+-(%d%d:%d%d)") or ""
+	local parts = {}
+	if m then parts[#parts + 1] = tonumber(m) .. "月" .. tonumber(d) .. "日" end
+	if (tonumber(r.day) or 0) > 0 then
+		parts[#parts + 1] = "今日第" .. tostring(r.day) .. "局"
+	elseif clock ~= "" then
+		parts[#parts + 1] = clock
+	end
+	return table.concat(parts, " ")
+end
+
+local function diaryDur(sec)
+	sec = tonumber(sec) or 0
+	if sec <= 0 then return "—" end
+	sec = math.floor(sec)
+	local m = math.floor(sec / 60)
+	local s = sec % 60
+	if m <= 0 then return s .. " 秒" end
+	return m .. " 分 " .. (s < 10 and "0" or "") .. s .. " 秒"
+end
+
+local function diaryBossParts(b)
+	local name, rest = tostring(b):match("^([^@]*)@(.*)$")
+	if not name then return tostring(b), 0 end
+	local sec = tonumber(rest:match("@(%d+)$")) or tonumber(rest:match("^(%d+)$")) or 0
+	return name, sec
+end
+
+local function diaryResultColor(res)
+	if res == "胜利" then return DIARY_C.win end
+	if res == "失败" then return DIARY_C.lose end
+	return DIARY_C.quit
+end
+
+local function diaryIdSet(list)
+	local set = {}
+	for _, id in ipairs(list or {}) do
+		set[tonumber(id) or -1] = true
+	end
+	return set
+end
+
+local function diaryAddWrapped(lines, text, col, maxW)
+	for _, seg in ipairs(diaryWrap(text, maxW)) do
+		lines[#lines + 1] = { seg, col }
+	end
+end
+
+local function diaryRunLines(r, maxW)
+	local lines = {}
+	local function add(text, col) lines[#lines + 1] = { text, col or DIARY_C.text } end
+	local st = r.stats or {}
+	local res = r.result or "?"
+ local function stat(k) return tostring(st[k] ~= nil and st[k] or "—") end
+
+	add((r.char or "?") .. "  ·  " .. (r.mode or "?") .. "  ·  " .. res, diaryResultColor(res))
+	add("时间  " .. (diaryDayText(r) ~= "" and diaryDayText(r) or "—"), DIARY_C.dim)
+	add("时长  " .. diaryDur(r.duration) .. "    层数  " .. tostring(r.stage or 0)
+		.. "    连胜  " .. tostring(r.streak or 0))
+	if r.seedStr and r.seedStr ~= "" then
+		add("种子  " .. r.seedStr)
+	elseif tonumber(r.seed or 0) > 0 then
+		add("种子  #" .. tostring(r.seed))
+	end
+	if r.killer and r.killer ~= "" then add("死因  " .. tostring(r.killer)) end
+	add("面板  伤害 " .. stat("damage") .. "  射速 " .. stat("tears") .. "  射程 " .. stat("range"))
+	add("      弹速 " .. stat("shotspeed") .. "  移速 " .. stat("speed") .. "  幸运 " .. stat("luck"))
+	local hp = tonumber(r.heartsTotal)
+	if not hp then
+		hp = (tonumber(st.hearts) or 0) + (tonumber(st.soul) or 0) + (tonumber(st.black) or 0)
+			+ (tonumber(st.bone) or 0) + (tonumber(st.rotten) or 0)
+	end
+	add("血量 " .. tostring(math.floor(hp)) .. " 颗   硬币 " .. stat("coins")
+		.. "   炸弹 " .. stat("bombs") .. "   钥匙 " .. stat("keys"))
+	add("拾取道具 " .. tostring(#(r.items or {})) .. " 种   击败 Boss " .. tostring(#(r.bosses or {})) .. " 个", DIARY_C.dim)
+	return lines
+end
+
+local function diaryRouteLines(r, maxW)
+	local lines = {}
+	local function add(text, col) lines[#lines + 1] = { text, col or DIARY_C.text } end
+	add("路线", DIARY_C.gold)
+	local route = r.route or {}
+	if #route == 0 then
+		add("—", DIARY_C.dim)
+	else
+		diaryAddWrapped(lines, table.concat(route, " › "), DIARY_C.text, maxW)
+	end
+	add("")
+	local bosses = r.bosses or {}
+	add("击败的 Boss（" .. #bosses .. "）", DIARY_C.gold)
+	if #bosses == 0 then
+		add("无", DIARY_C.dim)
+	else
+		for _, b in ipairs(bosses) do
+			local name, sec = diaryBossParts(b)
+			local text = "· " .. name
+			if sec > 0 then text = text .. "   " .. diaryDur(sec) end
+			diaryAddWrapped(lines, text, DIARY_C.text, maxW)
+		end
+	end
+	return lines
+end
+
+local function diaryItemLines(r, maxW)
+	local lines = {}
+	local function add(text, col) lines[#lines + 1] = { text, col or DIARY_C.text } end
+	local finalItems = diaryIdSet(r.finalItems)
+	local finalActives = diaryIdSet(r.finalActives)
+	local finalTrinkets = diaryIdSet(r.finalTrinkets)
+	local items = r.items or {}
+	add("拾取道具（" .. #items .. " 种）  ◆ 最终持有", DIARY_C.gold)
+	if #items == 0 then
+		add("无", DIARY_C.dim)
+	else
+		local parts = {}
+		for _, it in ipairs(items) do
+			local name = tostring(it.name or ("#" .. tostring(it.id)))
+			local cnt = tonumber(it.count or 1) or 1
+			if cnt > 1 then name = name .. "×" .. cnt end
+			local id = tonumber(it.id) or -1
+			if finalItems[id] or finalActives[id] then name = name .. "◆" end
+			parts[#parts + 1] = name
+		end
+		diaryAddWrapped(lines, table.concat(parts, "、"), DIARY_C.text, maxW)
+	end
+	add("")
+	local trinkets = r.trinkets or {}
+	add("饰品（" .. #trinkets .. "）  ◇ 最终持有", DIARY_C.gold)
+	if #trinkets == 0 then
+		add("无", DIARY_C.dim)
+	else
+		local parts = {}
+		for _, t in ipairs(trinkets) do
+			local name = tostring(t.name or ("#" .. tostring(t.id)))
+			if finalTrinkets[tonumber(t.id) or -1] then name = name .. "◇" end
+			parts[#parts + 1] = name
+		end
+		diaryAddWrapped(lines, table.concat(parts, "、"), DIARY_C.text, maxW)
+	end
+	return lines
+end
+
+local diaryEndBosses = { "祸兽", "精神错乱", "超级撒但", "羔羊", "???", "究极贪婪", "究极大贪婪" }
+local diaryEndAlias = { ["野兽"] = "祸兽", ["超级撒旦"] = "超级撒但" }
+
+local function diaryGlobalLines(maxW)
+	local lines = {}
+	local function add(text, col) lines[#lines + 1] = { text, col or DIARY_C.text } end
+	local runs = state.runs or {}
+	local win, lose, quit = 0, 0, 0
+	for _, r in ipairs(runs) do
+		if r.result == "胜利" then win = win + 1
+		elseif r.result == "失败" then lose = lose + 1
+		elseif r.result == "中断" then quit = quit + 1 end
+	end
+	add("总对局 " .. #runs .. "   胜利 " .. win .. "   失败 " .. lose .. "   中断 " .. quit
+		.. "   当前连胜 " .. tostring(state.streak or 0), DIARY_C.gold)
+	add("")
+
+	-- 角色使用次数
+	local chars, order = {}, {}
+	for _, r in ipairs(runs) do
+		local name = tostring(r.char or "?")
+		if not chars[name] then
+			chars[name] = 0
+			order[#order + 1] = name
+		end
+		chars[name] = chars[name] + 1
+	end
+	table.sort(order, function(a, b)
+		if chars[a] ~= chars[b] then return chars[a] > chars[b] end
+		return a < b
+	end)
+	local cparts = {}
+	for _, name in ipairs(order) do cparts[#cparts + 1] = name .. "×" .. chars[name] end
+	add("角色使用次数", DIARY_C.gold)
+	if #cparts == 0 then add("—", DIARY_C.dim) else diaryAddWrapped(lines, table.concat(cparts, "  "), DIARY_C.text, maxW) end
+	add("")
+
+	-- 终局 Boss 击败次数
+	local kills = {}
+	for _, n in ipairs(diaryEndBosses) do kills[n] = 0 end
+	for _, r in ipairs(runs) do
+		local seen = {}
+		for _, b in ipairs(r.bosses or {}) do
+			local name = diaryBossParts(b)
+			for part in tostring(name):gmatch("[^+＋]+") do
+				part = part:gsub("^%s+", ""):gsub("%s+$", "")
+				part = diaryEndAlias[part] or part
+				if kills[part] ~= nil and not seen[part] then
+					kills[part] = kills[part] + 1
+					seen[part] = true
+				end
+			end
+		end
+	end
+	add("终局 Boss 击败次数", DIARY_C.gold)
+	local bparts = {}
+	for _, n in ipairs(diaryEndBosses) do bparts[#bparts + 1] = n .. "×" .. kills[n] end
+	diaryAddWrapped(lines, table.concat(bparts, "  "), DIARY_C.text, maxW)
+	add("")
+
+	-- 最高记录
+	add("最高记录", DIARY_C.gold)
+	local function when(r)
+		if not r then return "—" end
+		local t = diaryDayText(r)
+		return t ~= "" and t or "—"
+	end
+	local function bestStat(key)
+		local best, bestV, bestR = "—", 0, nil
+		for _, r in ipairs(runs) do
+			local raw = (r.stats or {})[key]
+			local v = tonumber(raw) or 0
+			if v > bestV then
+				bestV = v
+				best = tostring(raw)
+				bestR = r
+			end
+		end
+		if not bestR then return "—" end
+		return best .. "（" .. when(bestR) .. "）"
+	end
+	add("最高攻击力  " .. bestStat("damage"))
+	add("最高射速   " .. bestStat("tears"))
+	add("最高射程   " .. bestStat("range"))
+	add("最高弹速   " .. bestStat("shotspeed"))
+	add("最高幸运   " .. bestStat("luck"))
+	local function bestQuality(q)
+		local best, bestR = 0, nil
+		for _, r in ipairs(runs) do
+			local n = 0
+			for _, it in ipairs(r.items or {}) do
+				if tonumber(it.quality) == q then n = n + 1 end
+			end
+			if n > best then best = n; bestR = r end
+		end
+		if not bestR then return "—" end
+		return tostring(best) .. " 件（" .. when(bestR) .. "）"
+	end
+	add("最多四级道具  " .. bestQuality(4))
+	add("最多三级道具  " .. bestQuality(3))
+	local bestDur, bestR = nil, nil
+	for _, r in ipairs(runs) do
+		local d = tonumber(r.duration) or 0
+		if r.result == "胜利" and d > 0 and (bestDur == nil or d < bestDur) then
+			bestDur = d
+			bestR = r
+		end
+	end
+	if bestR then
+		add("通关最短时间  " .. diaryDur(bestDur) .. "（" .. when(bestR) .. "）")
+	else
+		add("通关最短时间  —")
+	end
+	return lines
+end
+
+local function diaryBuildLines(maxW)
+	if diary.page == 3 then
+		return diaryGlobalLines(maxW)
+	end
+	local runs = state.runs or {}
+	local r = runs[diary.sel]
+	if not r then
+		return { { "暂无可查看的对局记录", DIARY_C.dim } }
+	end
+	if diary.page == 0 then
+		return diaryRunLines(r, maxW)
+	elseif diary.page == 1 then
+		return diaryRouteLines(r, maxW)
+	end
+	return diaryItemLines(r, maxW)
+end
+
+local function diaryCanOpen()
+	local okP, paused = pcall(function() return Game():IsPaused() end)
+	if okP and paused then return false end
+	local p = Isaac.GetPlayer(0)
+	if not p then return false end
+	local dead = false
+	pcall(function() dead = p:IsDead() == true end)
+	if dead then return false end
+	local room = nil
+	pcall(function() room = Game():GetRoom() end)
+	if not room then return false end
+	local clear = false
+	pcall(function() clear = room:IsClear() == true end)
+	if not clear then return false end
+	local okE, en = pcall(function() return Isaac.CountEnemies() end)
+	if okE and tonumber(en) and tonumber(en) > 0 then return false end
+	local okB, bo = pcall(function() return Isaac.CountBosses() end)
+	if okB and tonumber(bo) and tonumber(bo) > 0 then return false end
+	local okList, ents = pcall(function() return Isaac.GetRoomEntities() end)
+	if okList and type(ents) == "table" then
+		for _, e in ipairs(ents) do
+			if e.Type == UI_ENT_PROJECTILE or e.Type == UI_ENT_BOMB then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local function diaryClose()
+	if not diary.open then return end
+	diary.open = false
+	local p = Isaac.GetPlayer(0)
+	if p then
+		pcall(function() p.ControlsEnabled = diary.prevControls end)
+	end
+end
+
+local function diaryOpen()
+	if diary.open or not diaryCanOpen() then return end
+	local p = Isaac.GetPlayer(0)
+	diary.open = true
+	diary.page = 0
+	diary.sel = 1
+	if p then
+		local ok, cur = pcall(function() return p.ControlsEnabled end)
+		diary.prevControls = (not ok) or cur ~= false
+		pcall(function() p.ControlsEnabled = false end)
+	end
+end
+
+local function diaryTick()
+	if diary.open then
+		local okP, paused = pcall(function() return Game():IsPaused() end)
+		if okP and paused then
+			diaryClose()
+			return
+		end
+		if Input.IsButtonTriggered(Keyboard.KEY_B, 0) or Input.IsButtonTriggered(Keyboard.KEY_ESCAPE, 0) then
+			diaryClose()
+			return
+		end
+		local n = #(state.runs or {})
+		if Input.IsButtonTriggered(Keyboard.KEY_UP, 0) then
+			diary.sel = math.max(1, diary.sel - 1)
+		end
+		if Input.IsButtonTriggered(Keyboard.KEY_DOWN, 0) then
+			diary.sel = math.min(math.max(1, n), diary.sel + 1)
+		end
+		if Input.IsButtonTriggered(Keyboard.KEY_LEFT, 0) then
+			diary.page = (diary.page + #DIARY_PAGES - 1) % #DIARY_PAGES
+		end
+		if Input.IsButtonTriggered(Keyboard.KEY_RIGHT, 0) then
+			diary.page = (diary.page + 1) % #DIARY_PAGES
+		end
+		if n > 0 and diary.sel > n then diary.sel = n end
+	else
+		if Input.IsButtonTriggered(Keyboard.KEY_B, 0) then diaryOpen() end
+	end
+end
+
+local function diaryRender()
+	if not diary.open then return end
+	local sw = tonumber(Isaac.GetScreenWidth()) or 480
+	local sh = tonumber(Isaac.GetScreenHeight()) or 270
+	diaryRect(0, 0, sw, sh, { 0, 0, 0, 0.55 })
+
+	local pw = math.min(466, sw - 12)
+	local ph = math.min(254, sh - 12)
+	local px = math.floor((sw - pw) / 2)
+	local py = math.floor((sh - ph) / 2)
+	diaryRect(px, py, pw, ph, DIARY_C.border)
+	diaryRect(px + 1, py + 1, pw - 2, ph - 2, DIARY_C.panel)
+
+	diaryText(px + 10, py + 7, "对局档案 · 局内日记", DIARY_C.gold, 0.55)
+	diaryRect(px + 10, py + 22, pw - 20, 1, DIARY_C.line)
+
+	local runs = state.runs or {}
+	local S = DIARY_S
+	local lx, ly = px + 10, py + 29
+	local lw = 128
+	diaryText(lx, ly, "记录（" .. #runs .. "）", DIARY_C.dim, S)
+	local listY = ly + 12
+	local rowH = 22
+	local maxRows = 6
+	if #runs == 0 then
+		diaryText(lx, listY, "暂无对局", DIARY_C.dim, S)
+	else
+		if diary.sel < 1 then diary.sel = 1 end
+		if diary.sel > #runs then diary.sel = #runs end
+		local start = 1
+		if diary.sel > maxRows then start = diary.sel - maxRows + 1 end
+		local last = math.min(#runs, start + maxRows - 1)
+		for idx = start, last do
+			local r = runs[idx]
+			local y = listY + (idx - start) * rowH
+			if idx == diary.sel then
+				diaryRect(lx - 4, y - 2, lw + 4, rowH - 2, DIARY_C.sel)
+				diaryRect(lx - 4, y - 2, 2, rowH - 2, DIARY_C.gold)
+			end
+			local whenText = diaryDayText(r)
+			diaryText(lx, y, whenText ~= "" and whenText or "—",
+				idx == diary.sel and DIARY_C.gold or DIARY_C.text, S)
+			local nameStr = tostring(r.char or "?")
+			diaryText(lx, y + 10, nameStr, DIARY_C.text, S)
+			diaryText(lx + diaryTextW(nameStr, S) + 4, y + 10, "· " .. tostring(r.result or "?"),
+				diaryResultColor(r.result), S)
+		end
+	end
+
+	local rx = px + 150
+	local rw = px + pw - 12 - rx
+	local topY = py + 29
+	diaryText(rx, topY, "‹ " .. DIARY_PAGES[diary.page + 1] .. " ›", DIARY_C.gold, S)
+	local pgStr = tostring(diary.page + 1) .. "/" .. tostring(#DIARY_PAGES)
+	diaryText(rx + rw - diaryTextW(pgStr, S), topY, pgStr, DIARY_C.dim, S)
+	diaryRect(rx, topY + 12, rw, 1, DIARY_C.line)
+
+	local lineH = 10
+	local contentY = topY + 17
+	local maxLines = math.max(1, math.floor((py + ph - 16 - contentY) / lineH))
+	local lines = diaryBuildLines(rw)
+	for i = 1, math.min(#lines, maxLines) do
+		local item = lines[i]
+		local text, col = item[1], item[2]
+		if i == maxLines and #lines > maxLines then
+			text = "…（还有更多，按 F8 用浏览器查看）"
+			col = DIARY_C.dim
+		end
+		diaryText(rx, contentY + (i - 1) * lineH, text, col or DIARY_C.text, S)
+	end
+
+	diaryRect(px + 10, py + ph - 15, pw - 20, 1, DIARY_C.line)
+	diaryText(px + 10, py + ph - 11, "↑↓ 选局   ←→ 翻页   B 关闭", DIARY_C.dim, 0.45)
+end
+
+mod:AddCallback(ModCallbacks.MC_PRE_GAME_EXIT, function() diaryClose() end)
+mod:AddCallback(ModCallbacks.MC_POST_GAME_END, function() diaryClose() end)
+mod:AddCallback(ModCallbacks.MC_POST_NEW_LEVEL, function() diaryClose() end)
+
+
 mod:AddCallback(ModCallbacks.MC_POST_RENDER, function()
+	diaryTick()
+	if diary.open then
+		diaryRender()
+		return
+	end
 	if not Input.IsButtonTriggered(Keyboard.KEY_F8, 0) then
 		return
 	end

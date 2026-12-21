@@ -83,6 +83,7 @@ local function playerObj()
 		return (COLLECTIBLE_OWNED[id] or 0) > 0
 	end
 	function p:GetCollectibleNum(id) return COLLECTIBLE_OWNED[id] or 0 end
+	p.ControlsEnabled = true
 	return p
 end
 PLAYER = playerObj()
@@ -120,6 +121,7 @@ end
 -- Seed2String 是静态方法（Seeds.Seed2String），实例上没有
 Seeds = { Seed2String = function(x) return "TEST SEED" end }
 function GAME.IsGreedMode() return false end
+function GAME.IsPaused() return PAUSED == true end
 function GAME.Difficulty() return 1 end
 GAME.Difficulty = 1
 function Game() return GAME end
@@ -132,8 +134,36 @@ PlayerType = setmetatable({}, { __index = function(_, k) return 999 end })
 PickupVariant = { PICKUP_COLLECTIBLE = 100, PICKUP_TRINKET = 350 }
 RoomType = { ROOM_DEFAULT = 1, ROOM_BOSS = 5, ROOM_SACRIFICE = 13, ROOM_DEVIL = 14 }
 PlayerForm = { PLAYERFORM_BABY = 7 }
-Keyboard = { KEY_F8 = 1 }
-Input = { IsButtonTriggered = function() return false end }
+Keyboard = { KEY_F8 = 1, KEY_B = 2, KEY_UP = 3, KEY_DOWN = 4, KEY_LEFT = 5, KEY_RIGHT = 6, KEY_ESCAPE = 7 }
+TRIGGERED = {}
+Input = { IsButtonTriggered = function(key) return TRIGGERED[key] == true end }
+
+EntityType = { ENTITY_PROJECTILE = 9, ENTITY_BOMB = 4 }
+DRAW_LOG = {}
+function Vector(x, y) return { X = x, Y = y } end
+function KColor(r, g, b, a) return { R = r, G = g, B = b, A = a } end
+function Font()
+	local f = { _loaded = false }
+	function f:Load(path) self._loaded = true; self.path = path end
+	function f:IsLoaded() return self._loaded end
+	function f:GetLineHeight() return 14 end
+	function f:GetStringWidthUTF8(str) return #tostring(str) * 6 end
+	function f:DrawStringScaledUTF8(str, x, y, sx, sy, col, box, center)
+		DRAW_LOG[#DRAW_LOG + 1] = tostring(str)
+	end
+	function f:DrawStringUTF8(str) DRAW_LOG[#DRAW_LOG + 1] = tostring(str) end
+	return f
+end
+function Sprite()
+	local sp = {}
+	function sp:Load(path, fromMod) self.path = path end
+	function sp:Render(pos) end
+	return sp
+end
+function Isaac.GetScreenWidth() return 480 end
+function Isaac.GetScreenHeight() return 270 end
+function Isaac.CountEnemies() return 0 end
+function Isaac.CountBosses() return 0 end
 
 -- 不碰真实文件
 FILES = {}
@@ -481,3 +511,63 @@ if restored4 ~= backupRuns then
 	error("旧版无标记 ModData 应恢复 " .. backupRuns .. " 条，实际 " .. restored4)
 end
 print("旧版 ModData 恢复 校验通过")
+
+
+-- ==================== 9) 局内日记（B 键） ====================
+print("== 局内日记 ==")
+TRIGGERED = {}
+DRAW_LOG = {}
+PAUSED = false
+ROOM.kind, ROOM.backdrop, ROOM.clear = 1, 1, true
+IS_DEAD = false
+ENTITIES = {}
+PLAYER.ControlsEnabled = true
+
+-- 正常清空房间按 B → 打开，渲染出标题与列表
+TRIGGERED[Keyboard.KEY_B] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+if PLAYER.ControlsEnabled ~= false then error("打开日记应禁用玩家操作") end
+local log = table.concat(DRAW_LOG, "|")
+if not log:find("对局档案 · 局内日记", 1, true) then error("日记标题没渲染：" .. log:sub(1, 160)) end
+if not log:find("记录（", 1, true) then error("日记没渲染记录列表") end
+
+-- ← → 翻页：四页都能正常渲染
+local seenPages = {}
+for _ = 1, 4 do
+	DRAW_LOG = {}
+	fire("MC_POST_RENDER")
+	seenPages[table.concat(DRAW_LOG, "|")] = true
+	TRIGGERED[Keyboard.KEY_RIGHT] = true
+	fire("MC_POST_RENDER")
+	TRIGGERED = {}
+end
+local all = ""
+for txt in pairs(seenPages) do all = all .. txt .. "\n" end
+for _, page in ipairs({ "总览", "路线 / Boss", "道具", "统计" }) do
+	if not all:find(page, 1, true) then error("日记缺少页面：" .. page) end
+end
+if not all:find("最高记录", 1, true) then error("统计页缺少最高记录") end
+if not all:find("最高攻击力", 1, true) then error("统计页缺少最高攻击力") end
+
+-- ↑ ↓ 选局不报错
+TRIGGERED[Keyboard.KEY_UP] = true
+fire("MC_POST_RENDER")
+TRIGGERED = { [Keyboard.KEY_DOWN] = true }
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+
+-- 按 B 关闭，恢复操作
+TRIGGERED[Keyboard.KEY_B] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+if PLAYER.ControlsEnabled ~= true then error("关闭日记应恢复玩家操作") end
+
+-- 未清空的房间按 B 不打开
+ROOM.clear = false
+TRIGGERED[Keyboard.KEY_B] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+if PLAYER.ControlsEnabled ~= true then error("未清场不该打开日记") end
+ROOM.clear = true
+print("局内日记 校验通过")
