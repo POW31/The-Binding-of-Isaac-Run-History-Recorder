@@ -42,11 +42,16 @@ function Isaac.DebugString(s) print("[debug] " .. tostring(s)) end
 function Isaac.GetItemConfig()
 	return {
 		GetCollectible = function(_, id)
+			-- 真实游戏：只有注册过的 id 才有配置（原版本体 1..732，其余只有 mod 注册才有）
+			if type(id) ~= "number" or id < 1 or (id > 732 and not MOD_ITEM_IDS[id]) then
+				return nil
+			end
 			return { Quality = 2, Type = (ACTIVE_IDS[id] and 3) or 1, Name = "item" .. id }
 		end,
 		GetTrinket = function(_, id) return { Name = "trinket" .. id } end,
 	}
 end
+MOD_ITEM_IDS = {}
 function Isaac.GetTrinketConfig()
 	return { GetTrinket = function(_, id) return { Name = "trinket" .. id } end }
 end
@@ -84,7 +89,10 @@ local function playerObj()
 		return false
 	end
 	function p:HasCollectible(id)
-		return (COLLECTIBLE_OWNED[id] or 0) > 0
+		if (COLLECTIBLE_OWNED[id] or 0) > 0 then return true end
+		-- 复现真实游戏未定义行为：对不存在的 id（800~900 空洞）随机返回 true
+		if type(id) == "number" and id >= 800 and id <= 900 then return true end
+		return false
 	end
 	function p:GetCollectibleNum(id) return COLLECTIBLE_OWNED[id] or 0 end
 	p.ControlsEnabled = true
@@ -683,3 +691,49 @@ local itemsCol = tostring(ar[20])
 if not itemsCol:find("105:.-:1:", 1) then error("主动 105 次数应恒为 1：" .. itemsCol) end
 if not itemsCol:find("122:.-:2:", 1) then error("被动 122 拿两次应记 2：" .. itemsCol) end
 print("主动道具不累计次数 校验通过")
+
+print("== 不存在的道具 id 不得被记成假道具 ==")
+-- 模拟真实游戏 UB：HasCollectible(800..900) 对不存在的 id 返回 true
+COLLECTIBLE_OWNED = { [122] = 1 }
+ACTIVE_SLOTS = {}; TRINKET_SLOTS = {}
+CHALLENGE = 0
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+frames(700)
+fire("MC_POST_GAME_END", true)
+local br = newestRow(CAPTURED)
+local brItems = tostring(br[20])
+if brItems:find("道具8", 1, true) or brItems:find("道具9", 1, true) then
+	error("不存在的 id 被记成假道具：" .. brItems)
+end
+if brItems:find("850:", 1, true) or brItems:find("901:", 1, true) then
+	error("道具列表混入不存在的 id：" .. brItems)
+end
+local fi = tostring(br[39])
+for seg in fi:gmatch("%d+") do
+	local n = tonumber(seg)
+	if n and n >= 800 and n <= 900 then error("最终持有混入不存在的 id：" .. fi) end
+end
+if not fi:find("122", 1, true) then error("正常持有 122 应保留：" .. fi) end
+print("不存在的道具 id 校验通过")
+
+print("== 旧记录里的假道具读档清理 ==")
+local tagLine = tostring(MODDATA_STORE):match("^(RA2\t[^\n]*\n)")
+if not tagLine then error("读不到 ModData 目录标记") end
+local cols = {
+	"2026-12-01 10:00:00", "12345", "7", "以撒", "普通", "11", "胜利", "1",
+	"5.0", "10.0", "260.0", "1.0", "1.0", "0.0", "6", "0", "3", "1", "0",
+	"122:硫磺火:1:2:1|850:道具850:1:0:0|901:道具901:1:0:0",
+	"妈妈|撒旦", "20261201", "1", "600", "7", "0", "0", "3",
+	"地下室1>地下室2", "", "", "", "", "0", "0", "0", "13", "850", "122,850,901", "ABC123",
+}
+if #cols ~= 40 then error("测试行字段数应为 40，实际 " .. #cols) end
+FILES = {}
+MODDATA_STORE = tagLine .. "RA1\t1\t1\n" .. table.concat(cols, "\t") .. "\n"
+dofile(MOD_PATH)
+local tsv = table.concat(FILES["mods/RunArchive/records/runs.tsv"] or {}, "")
+if not tsv:find("硫磺火", 1, true) then error("旧记录正常道具应保留：" .. tsv) end
+if tsv:find("850", 1, true) or tsv:find("901", 1, true) or tsv:find("道具8", 1, true) then
+	error("旧记录假道具应被清理：" .. tsv)
+end
+print("旧记录假道具清理 校验通过")

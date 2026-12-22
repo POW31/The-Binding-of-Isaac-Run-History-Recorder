@@ -489,6 +489,16 @@
 		return seg;
 	}
 	function normRun(r) {
+		// 旧版把不存在的道具 id 也拿去问 HasCollectible 造假了一堆「道具8xx」，
+		// 这里兜底清掉（Lua 侧读档也会清），并同步从最终持有里剔除
+		var rawItems = asArr(r.items), badItems = {}, items = [];
+		rawItems.forEach(function (i) {
+			if (String(i.name || "") === ("道具" + String(i.id))) badItems[Number(i.id)] = true;
+			else items.push(i);
+		});
+		function keepFinal(list) {
+			return asArr(list).map(Number).filter(function (x) { return !badItems[x]; });
+		}
 		return {
 			time: r.time, date: r.date, day: r.day,
 			charId: r.charId, startChar: r.startChar, char: r.char,
@@ -497,10 +507,10 @@
 			duration: r.duration, active: r.active, baby: r.baby, heartsTotal: r.heartsTotal,
 			killer: r.killer,
 			route: asArr(r.route).map(fixFloor), forms: asArr(r.forms), shields: asArr(r.shields),
-			items: asArr(r.items), trinkets: asArr(r.trinkets), bosses: asArr(r.bosses),
+			items: items, trinkets: asArr(r.trinkets), bosses: asArr(r.bosses),
 			finalTrinkets: asArr(r.finalTrinkets).map(Number),
-			finalActives: asArr(r.finalActives).map(Number),
-			finalItems: asArr(r.finalItems).map(Number),
+			finalActives: keepFinal(r.finalActives),
+			finalItems: keepFinal(r.finalItems),
 			stats: r.stats || {}
 		};
 	}

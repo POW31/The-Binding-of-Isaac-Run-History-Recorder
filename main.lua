@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.33"
+local MOD_VERSION = "1.0.34"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -316,6 +316,12 @@ local function splitFields(line)
 	return out
 end
 
+local stateSanitized = false   -- 读档时清掉了旧版假道具，需要回写
+
+local function isBogusItemName(id, name)
+	return name == ("道具" .. tostring(id))
+end
+
 local function deserialize(data)
 	state.runs = {}
 	local first = true
@@ -330,6 +336,7 @@ local function deserialize(data)
 		else
 			if #f >= 19 then
 				local items = {}
+				local bogusIds = {}
 				for chunk in (f[20] or ""):gmatch("[^|]+") do
 					local id, name, count, quality, kind = chunk:match("^(%-?%d+):(.-):(%d+):(%d+):(%d+)$")
 					if not id then
@@ -339,8 +346,14 @@ local function deserialize(data)
 						id, name, count = chunk:match("^(%-?%d+):(.-):(%d+)$")
 					end
 					if id then
-						items[#items + 1] = { id = tonumber(id), name = name, count = tonumber(count),
-							quality = tonumber(quality) or 0, kind = tonumber(kind) or 0 }
+						if isBogusItemName(id, name) then
+							-- 旧版 1..900 盲查 HasCollectible 造出来的假道具（只有「道具8xx」这种兜底名）
+							bogusIds[tonumber(id)] = true
+							stateSanitized = true
+						else
+							items[#items + 1] = { id = tonumber(id), name = name, count = tonumber(count),
+								quality = tonumber(quality) or 0, kind = tonumber(kind) or 0 }
+						end
 					end
 				end
 				local bosses = {}
@@ -392,12 +405,18 @@ local function deserialize(data)
 					end)(),
 					finalActives = (function()
 						local list = {}
-						for seg in tostring(f[38] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
+						for seg in tostring(f[38] or ""):gmatch("%d+") do
+							local v = tonumber(seg)
+							if v and not bogusIds[v] then list[#list + 1] = v end
+						end
 						return list
 					end)(),
 					finalItems = (function()
 						local list = {}
-						for seg in tostring(f[39] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
+						for seg in tostring(f[39] or ""):gmatch("%d+") do
+							local v = tonumber(seg)
+							if v and not bogusIds[v] then list[#list + 1] = v end
+						end
 						return list
 					end)(),
 					seedStr = f[40] or "",
@@ -539,6 +558,11 @@ local function loadState()
 end
 
 loadState()
+
+-- 旧记录里清掉的假道具立刻回写（runs.tsv + ModData），不然下次读档还会带出来
+if stateSanitized then
+	saveState()
+end
 
 -- config.txt 是给没有 MCM 的环境用的：文件里写了就以文件为准
 do
@@ -1753,6 +1777,71 @@ end
 
 local GLITCHED_ID_MIN = 2147483648   -- 错误道具的乱码 id（如 4294967295）
 
+-- 道具存在性校验：
+-- Isaac 的 HasCollectible / GetCollectibleNum 传入「不存在的 id」是未定义行为——
+-- 实测在装了其他 mod 的玩家机器上，1~900 里 800~900 这些空洞 id 会随机返回 true，
+-- 结算时被当成「最终持有」写进记录，变成一堆只显示编号的假道具。
+-- 所以先问 ItemConfig：只有真正注册过的 id 才允许拿去问 HasCollectible。
+local validCollectibleIds = nil
+
+local function collectibleConfig(id)
+	local okIc, ic = pcall(function() return Isaac.GetItemConfig() end)
+	if not okIc or not ic then
+		return nil
+	end
+	local ok, cfg = pcall(function() return ic:GetCollectible(id) end)
+	if ok then
+		return cfg
+	end
+	return nil
+end
+
+local function trinketConfig(id)
+	local okIc, ic = pcall(function() return Isaac.GetItemConfig() end)
+	if not okIc or not ic then
+		return nil
+	end
+	local ok, cfg = pcall(function() return ic:GetTrinket(id) end)
+	if ok then
+		return cfg
+	end
+	return nil
+end
+
+local function getValidCollectibleIds()
+	if validCollectibleIds then
+		return validCollectibleIds
+	end
+	local list = {}
+	local okIc, ic = pcall(function() return Isaac.GetItemConfig() end)
+	if not okIc or not ic then
+		return list            -- 配置还没就绪：不缓存，下次再算
+	end
+	local limit = 1024
+	pcall(function()
+		local cols = ic:GetCollectibles()
+		local size = cols and tonumber(cols.Size)
+		if size then
+			limit = math.max(limit, math.floor(size) + 16)
+		end
+	end)
+	local lastValid = 0
+	local id = 1
+	while id <= limit do
+		local ok, cfg = pcall(function() return ic:GetCollectible(id) end)
+		if ok and cfg ~= nil then
+			list[#list + 1] = id
+			lastValid = id
+		end
+		if id == limit and lastValid > limit - 100 and limit < 20000 then
+			limit = limit + 256     -- mod 道具占用了更靠后的 id，再探测一段
+		end
+		id = id + 1
+	end
+	validCollectibleIds = list
+	return list
+end
+
 local function addItem(id)
 	if not run or not id or id <= 0 then
 		return
@@ -2307,8 +2396,15 @@ mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collid
 	local kind
 	if variant == PickupVariant.PICKUP_COLLECTIBLE then
 		kind = "item"
+		-- 不存在的道具 id 不查 HasCollectible（未定义行为）；错误道具（乱码 id）除外
+		if id < GLITCHED_ID_MIN and not collectibleConfig(id) then
+			return nil
+		end
 	elseif variant == PickupVariant.PICKUP_TRINKET then
 		kind = "trinket"
+		if not trinketConfig(id) then
+			return nil
+		end
 	else
 		return nil
 	end
@@ -2606,7 +2702,8 @@ captureSnapshot = function(player, ghostHint)
 
 	-- 被动道具的最终持有：四面骰 / 创世记 / 血誓 / 骰子房 会把道具洗掉或吃掉，
 	-- 光靠"碰过台座"的记录对不上结算时的实际面板，这里按玩家身上真有的算。
-	for id = 1, 900 do
+	-- 只遍历 ItemConfig 里真实存在的道具 id（见 getValidCollectibleIds 注释，避免未定义行为造假道具）。
+	for _, id in ipairs(getValidCollectibleIds()) do
 		if not (ghost and id == 313) then
 			local ok, has = pcall(function() return player:HasCollectible(id) end)
 			if ok and has then
