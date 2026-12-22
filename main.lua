@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.32"
+local MOD_VERSION = "1.0.33"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -3078,20 +3078,8 @@ panel = { open = false, sel = 1, page = 0, stats = false, scroll = 0, maxScroll 
 	icons = nil, clickL = nil, clickR = nil, contentW = 0 }
 
 do
-	local ok, err = pcall(function()
-		local modRoot = tostring(RECORD_DIR):gsub("\\", "/"):gsub("records/$", "")
-		if modRoot == "" then
-			modRoot = "mods/RunArchive/"
-		elseif modRoot:sub(-1) ~= "/" then
-			modRoot = modRoot .. "/"
-		end
-		local f = Font()
-		f:Load(modRoot .. "resources/font/runfont.fnt")
-		if f.IsLoaded and not f:IsLoaded() then
-			Isaac.DebugString("[RunArchive] panel font not loaded: " .. modRoot .. "resources/font/runfont.fnt")
-		else
-			panel.font = f
-		end
+	-- 贴图：fromMod=true 由引擎按「当前 mod」定位，不依赖安装目录名
+	pcall(function()
 		local s = Sprite()
 		s:Load("gfx/ui/white.anm2", true)
 		pcall(function() s:Play("idle", true) end)   -- 不播放的话 Frame 没内容，画不出来
@@ -3101,8 +3089,55 @@ do
 		pcall(function() ic:Play("idle", true) end)
 		panel.icons = ic
 	end)
-	if not ok then
-		Isaac.DebugString("[RunArchive] panel UI init failed: " .. tostring(err))
+
+	-- 字体：Font:Load 需要「mod 目录/resources/...」的完整路径。
+	-- 没加 --luadebug 的玩家没有 io/debug 权限，RECORD_DIR 只会落到默认的 mods/RunArchive/，
+	-- 创意工坊目录实际叫 runarchive_3857195431 → 必须另找路径，否则中文会回退成默认字体（全是乱码）。
+	local roots, seen = {}, {}
+	local function addRoot(dir)
+		if type(dir) ~= "string" or dir == "" then return end
+		dir = dir:gsub("\\", "/")
+		if dir:sub(-1) ~= "/" then dir = dir .. "/" end
+		if not seen[dir] then seen[dir] = true; roots[#roots + 1] = dir end
+	end
+	-- 1) require 报错信息里的脚本路径（bisai/EID 同款，不依赖 debug 库）
+	do
+		local okR, errR = pcall(require, "")
+		if not okR and type(errR) == "string" then
+			local dir = errR:gsub("\\", "/"):match(".*no file '(.*/).lua'")
+			addRoot(dir)
+		end
+	end
+	-- 2) debug.getinfo 的脚本源路径（%s 可能带 @，可能是相对或绝对）
+	if type(CHUNK_SOURCE) == "string" and CHUNK_SOURCE ~= "" then
+		local src = CHUNK_SOURCE:gsub("^@", ""):gsub("\\", "/")
+		addRoot(src:match("^(.*)/[^/]+$"))
+	end
+	-- 3) 记录目录倒推（有 io 权限时最准）
+	addRoot(tostring(RECORD_DIR):gsub("\\", "/"):gsub("records/$", ""))
+	-- 4) 固定兜底：创意工坊目录 <directory>_<id>、手动安装目录
+	addRoot("mods/runarchive_3857195431")
+	addRoot("mods/RunArchive")
+
+	local loadedFont = nil
+	for _, root in ipairs(roots) do
+		local okF, f = pcall(function()
+			local font = Font()
+			font:Load(root .. "resources/font/runfont.fnt")
+			if font.IsLoaded and not font:IsLoaded() then return nil end
+			return font
+		end)
+		if okF and f then
+			loadedFont = f
+			break
+		end
+	end
+	if loadedFont then
+		panel.font = loadedFont
+	else
+		pcall(function()
+			Isaac.DebugString("[RunArchive] panel font not loaded; tried: " .. table.concat(roots, " | "))
+		end)
 	end
 end
 

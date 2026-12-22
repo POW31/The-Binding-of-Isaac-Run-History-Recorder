@@ -1,5 +1,13 @@
 # 更新日志
 
+## 1.0.33（2026-12-22）
+
+- **修复其他玩家 F7 面板中文全变乱码**：字体初始化原来用 RECORD_DIR 拼 mod 路径；没加 `--luadebug` 的玩家
+  `hasIo()` 为 false → RECORD_DIR 落到默认的 `mods/RunArchive/records/`，但工坊安装目录实际是
+  `mods/runarchive_3857195431/` → `Font:Load` 找不到字体，回退到游戏默认字体（无中文字形）→ 乱码。
+  现改为多候选定位 mod 根目录并逐个 `IsLoaded` 验证：require 报错路径（不依赖 debug/io）→ debug.getinfo 源路径 →
+  记录目录倒推 → 固定兜底 `mods/runarchive_3857195431/`、`mods/RunArchive/`；贴图初始化与字体初始化拆开互不连累。
+
 ## 1.0.32（2026-12-22）
 
 - **兼容非 Plus 的忏悔版**：主逻辑只用忏悔通用 API（不依赖 Repentance+ / Repentogon 独占接口）；
