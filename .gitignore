@@ -3,6 +3,7 @@ records/runs.tsv
 records/records.js
 records/config.txt
 records/.f8_signal
+records/.f8_alive
 
 # 依赖与临时文件
 tools/node_modules/

@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.24"
+local MOD_VERSION = "1.0.25"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2890,10 +2890,11 @@ end
 
 local viewerHandle = nil
 
--- F8 卡顿的根源：无论 os.execute 还是 io.popen，都要新起一个 cmd.exe 再 start，
--- 光这一步就卡 250-600ms，还会闪一下黑框。改成启动时拉起一个隐藏的 PowerShell 桥（只拉一次），
--- F8 只往 .f8_signal 写个时间戳（约 1ms），桥轮询到变化后自己用 Start-Process 打开浏览器，
--- 游戏完全不等待。桥没起来（powershell 被拦截等）时自动退回旧的启动方式。
+-- F8：io.popen('start ...') 每次要新起 cmd.exe（实测卡 250-600ms 还会闪黑框）。
+-- 改成启动时拉起一个隐藏的 PowerShell 桥（只拉一次），F8 只写一个信号文件（约 1-2ms），
+-- 桥轮询到变化后自己用 Start-Process 打开浏览器；桥在游戏进程退出后 1-2 秒内自行退出，
+-- 不会留下后台进程（否则 Steam 会一直显示游戏「正在运行」）。
+-- 注意：F8 成功后不在主线程里调 Isaac.DebugString 写日志，避免日志刷盘拖慢按键响应。
 local bridgeStarted = false
 local bridgeTried = false
 
@@ -2903,15 +2904,39 @@ local function recordsFileAbs(name)
 	return RECORD_DIR .. name
 end
 
+local function recordsReadSmall(name)
+	if not hasIo() then return nil end
+	local ok, out = pcall(function()
+		local f = io.open(recordsFileAbs(name), "r")
+		if not f then return nil end
+		local s = f:read("*a")
+		f:close()
+		return s
+	end)
+	if ok then return out end
+	return nil
+end
+
+-- 桥每 ~2 秒写一次心跳（UTC 秒）；心跳在 8 秒内算活着
+local function bridgeAlive()
+	if not bridgeStarted then return false end
+	if not os.time then return true end
+	local s = recordsReadSmall(".f8_alive")
+	local ts = tonumber((tostring(s or ""):match("(%d+)")))
+	if not ts then return false end
+	return math.abs(os.time() - ts) <= 8
+end
+
 local function bridgeSignal()
 	if not hasIo() then return false end
-	local ok = pcall(function()
+	local ok, written = pcall(function()
 		local f = io.open(recordsFileAbs(".f8_signal"), "w")
-		if not f then return end
+		if not f then return false end
 		f:write(tostring(Isaac.GetTime()))
 		f:close()
+		return true
 	end)
-	return ok
+	return ok and written == true
 end
 
 local function bridgeSpawn()
@@ -2920,31 +2945,26 @@ local function bridgeSpawn()
 	if not (hasIo() and hasOs()) then return end
 	local script = recordsFileAbs("f8_bridge.ps1")
 	pcall(function() os.remove(recordsFileAbs(".f8_signal")) end)
+	pcall(function() os.remove(recordsFileAbs(".f8_alive")) end)
 	local cmd = 'start "" /min powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass'
 		.. ' -WindowStyle Hidden -File "' .. script .. '"'
 	local okPipe, handle = false, nil
 	if type(io) == "table" and io.popen then
 		okPipe, handle = pcall(io.popen, cmd)
 	end
-	if okPipe and handle then
-		bridgeStarted = true
-		Isaac.DebugString("[RunArchive] F8 bridge spawned")
-	else
-		bridgeStarted = false
-		Isaac.DebugString("[RunArchive] F8 bridge spawn failed, fallback to sync start")
-	end
+	bridgeStarted = okPipe and handle ~= nil
 end
 
 local function openViewer()
 	if not hasOs() then
 		return
 	end
-	if bridgeStarted and bridgeSignal() then
-		Isaac.DebugString("[RunArchive] open viewer: bridge")
+	if bridgeAlive() then
+		bridgeSignal()
 		return
 	end
+	-- 兜底：桥不在（刚启动还没写心跳 / 被杀 / 没权限）时直接 start，会卡一下但能打开
 	local cmd = 'start "" "' .. viewerPath() .. '"'
-	-- 兜底：os.execute 会等 cmd 进程结束；io.popen 只启动不读取，立刻返回
 	local okPipe, handle = false, nil
 	if type(io) == "table" and io.popen then
 		okPipe, handle = pcall(io.popen, cmd)
@@ -2954,12 +2974,8 @@ local function openViewer()
 			pcall(viewerHandle.close, viewerHandle)
 		end
 		viewerHandle = handle
-		Isaac.DebugString("[RunArchive] open viewer: async / " .. cmd)
 	else
-		local ok, code = pcall(function()
-			return os.execute(cmd)
-		end)
-		Isaac.DebugString("[RunArchive] open viewer: sync " .. tostring(ok) .. " / " .. tostring(code) .. " / " .. cmd)
+		pcall(function() os.execute(cmd) end)
 	end
 end
 
@@ -3924,20 +3940,15 @@ mod:AddPriorityCallback(ModCallbacks.MC_POST_RENDER, PANEL_PRIORITY, function()
 	if not Input.IsButtonTriggered(Keyboard.KEY_F8, 0) then
 		return
 	end
-	Isaac.DebugString(string.format("[RunArchive] F8 io=%s path=%s",
-		tostring(hasIo()), tostring(viewerPath())))
 	if not hasIo() then
+		-- 只有没加 --luadebug 时才走到这里，偶尔写一次日志没关系
 		Isaac.DebugString("[RunArchive] no file access. Launch with --luadebug, or double-click records\\export.bat")
 		return
 	end
-	local t0 = Isaac.GetTime()
 	writeViewerData()
-	local t1 = Isaac.GetTime()
 	if hasOs() then
 		openViewer()
 	end
-	Isaac.DebugString(string.format("[RunArchive] F8 done: write=%dms open=%dms",
-		math.floor(t1 - t0), math.floor(Isaac.GetTime() - t1)))
 end)
 
 -- Old records stored EID localization keys ("#DARK_MATTER_NAME"); resolve them by id.
