@@ -45,7 +45,7 @@
 
 ## 重要内容
 - （推荐）游戏内按 F8 导出记录并打开浏览器（需要steam启动选项里面加--luadebug）
-- F8 不再卡顿：启动时拉起一个隐藏的 PowerShell 桥（`records/f8_bridge.ps1`）监听本机命名管道 `\\.\pipe\RunArchiveF8_<hash>`，按 F8 只往管道写 1 个字节、由桥 `Start-Process` 打开浏览器（不写文件/不等 cmd/不闪黑框；记录目录绝对路径启动时解析一次并缓存，不会每次 spawn cmd）；游戏退出时管道断开，桥立即退出，不会留下后台进程；管道没监听时自动退回直接 `start`（会卡一下但能打开）
+- F8 不再卡顿：启动时拉起一个隐藏的 PowerShell 桥（`records/f8_bridge.ps1`）监听固定名的本机命名管道 `\\.\pipe\RunArchiveF8Bridge`（不依赖安装目录/大小写），按 F8 只往管道写 1 个字节、由桥 `Start-Process` 打开浏览器（不写文件/不等 cmd/不闪黑框；记录目录绝对路径启动时解析一次并缓存，不会每次 spawn cmd）；游戏退出时管道断开，桥立即退出，不会留下后台进程；管道没监听时自动退回直接 `start`（会卡一下但能打开）
 - 或者双击 mod文件夹里面 `records\export.bat`（无需任何设置，适合普通启动的玩家）
 - 不开 `--luadebug` 也能按 F7 用局内面板查看历史（F7 = 局内面板，F8 = 浏览器）
 
@@ -112,7 +112,7 @@ RunArchive/
 │   ├── f8_bridge.ps1     # F8 的隐藏浏览器桥（后台等信号，避免游戏卡顿）
 │   ├── 清空记录.bat
 │   ├── icons/            # 查看器用的图标
-│   ├── *.ttf             # Fusion Pixel 字体
+│   ├── fusion-pixel-12px-zh_hans.woff   # Fusion Pixel 字体（TTF 转 WOFF，体积约 1/4）
 │   ├── names_zh.json / items_meta.json
 │   └── 说明.txt
 ├── resources/            # 游戏内面板字体 + 贴图（white / panel_icons）

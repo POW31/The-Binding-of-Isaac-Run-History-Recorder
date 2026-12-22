@@ -1,23 +1,26 @@
 # RunArchive F8 bridge (named pipe version).
-# The mod opens \\.\pipe\RunArchiveF8_<hash> and writes one byte when F8 is pressed;
-# this hidden watcher reads that byte and opens viewer.html. No files are polled, no
-# heartbeat files are touched. When the game exits, its pipe handle closes, ReadByte
+# The mod opens \\.\pipe\RunArchiveF8Bridge and writes one byte when F8 is pressed;
+# this hidden watcher reads that byte and opens viewer.html. No files are polled and
+# no heartbeat files are touched. When the game exits, its pipe handle closes, ReadByte
 # returns -1 and the watcher exits immediately (no leftover background process).
+# Fixed pipe/mutex name: works regardless of install folder name or path casing.
 
 $ErrorActionPreference = 'SilentlyContinue'
 try {
     $dir = $PSScriptRoot
     if (-not $dir) { $dir = Split-Path -Parent $MyInvocation.MyCommand.Path }
     $dir = $dir.TrimEnd('\')
-    $low = $dir.ToLowerInvariant()
-    $h = 0
-    foreach ($ch in $low.ToCharArray()) { $h = ($h * 31 + [int]$ch) -band 0x7fffffff }
 
-    $created = $false
-    $mutex = New-Object System.Threading.Mutex($true, ('Local\RunArchiveF8_' + $h), [ref]$created)
-    if (-not $created) { exit 0 }
+    # Only one watcher at a time; if a previous one is still shutting down, wait briefly for it.
+    $got = $false
+    $mutex = $null
+    try {
+        $mutex = New-Object System.Threading.Mutex($false, 'Local\RunArchiveF8Bridge')
+        try { $got = $mutex.WaitOne(3000) } catch { $got = $true }   # abandoned mutex => acquired
+    } catch { $got = $true }
+    if (-not $got) { exit 0 }
 
-    $pipeName = 'RunArchiveF8_' + $h
+    $pipeName = 'RunArchiveF8Bridge'
     $viewer = Join-Path $dir 'viewer.html'
     $trace = Join-Path $dir '.f8_trace'
 

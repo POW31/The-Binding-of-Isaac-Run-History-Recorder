@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.29"
+local MOD_VERSION = "1.0.30"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2915,18 +2915,8 @@ local function recordsFileAbs(name)
 	return RECORD_DIR .. name
 end
 
--- 与 f8_bridge.ps1 用同一套哈希：目录小写后的 h = (h*31 + 字符码) mod 2^31
-local function bridgePipeName()
-	local abs = recordsAbsDir()
-	if not abs then return nil end
-	local low = tostring(abs):gsub("/", "\\"):gsub("\\+$", ""):lower()
-	local h = 0
-	for i = 1, #low do
-		h = h * 31 + low:byte(i)
-		h = h - math.floor(h / 2147483648) * 2147483648
-	end
-	return "RunArchiveF8_" .. string.format("%d", h)
-end
+-- 固定管道名：不依赖安装目录大小写/相对路径，换机器/换创意工坊目录名都能连上
+local BRIDGE_PIPE_NAME = "RunArchiveF8Bridge"
 
 local function bridgeSpawn()
 	if bridgeTried then return end
@@ -2946,9 +2936,7 @@ end
 local function bridgeSignal()
 	if not hasIo() then return false end
 	if not bridgePipe then
-		local name = bridgePipeName()
-		if not name then return false end
-		local okO, f = pcall(io.open, "\\\\.\\pipe\\" .. name, "wb")
+		local okO, f = pcall(io.open, "\\\\.\\pipe\\" .. BRIDGE_PIPE_NAME, "wb")
 		if not okO or not f then return false end
 		bridgePipe = f
 	end

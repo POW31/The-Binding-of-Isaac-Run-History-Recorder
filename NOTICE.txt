@@ -5,6 +5,8 @@
 
 字体文件（runfont.fnt / fusion_pixel_font_12px_plain_0.png）从本机已安装的模组中复制，
 未做任何修改。
+网页查看器使用的 fusion-pixel-12px-zh_hans.woff 由同名字体 TTF 转为 WOFF 容器（仅压缩，字形数据不变），
+遵循 SIL OFL 1.1；OFL 允许修改与再分发，保留本声明与 OFL.txt 即可。
 
 OFL-1.1 允许免费使用与再分发（包括商业用途），要求保留本声明与许可信息。
 如需公开发布本模组，请一并附上 OFL-1.1 许可全文。
