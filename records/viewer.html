@@ -132,6 +132,8 @@
 	.item.q3 { border-color: #a855f7; box-shadow: 0 0 8px rgba(168,85,247,.45); }
 	.item.q4 { border-color: #f5c542; box-shadow: 0 0 10px rgba(245,197,66,.55); }
 	.stats { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0 10px; }
+	.stats.alt { opacity: .72; margin-top: -4px; }
+	.stats.alt .alt-tag { color: var(--dim); font-size: 13px; align-self: center; margin-right: -8px; }
 	.stat { display: flex; align-items: center; gap: 5px; }
 	.stat img { width: 24px; height: 24px; image-rendering: pixelated; }
 	.ico {
@@ -490,15 +492,26 @@
 	}
 	function normRun(r) {
 		// 旧版把不存在的道具 id 也拿去问 HasCollectible 造假了一堆「道具8xx」，
-		// 这里兜底清掉（Lua 侧读档也会清），并同步从最终持有里剔除
+		// 这里兜底清掉（Lua 侧读档也会清）；旧版还会把主动道具混进 finalItems，这里剔除
 		var rawItems = asArr(r.items), badItems = {}, items = [];
+		var charId = Number(r.charId);
 		rawItems.forEach(function (i) {
-			if (String(i.name || "") === ("道具" + String(i.id))) badItems[Number(i.id)] = true;
-			else items.push(i);
+			if (String(i.name || "") === ("道具" + String(i.id))) {
+				badItems[Number(i.id)] = true;
+			} else {
+				var it = Object.assign({}, i);
+				if (charId === 21) it.count = 1;   // 堕化以撒 8 格换道具：反复换拿次数恒为 1
+				items.push(it);
+			}
 		});
-		function keepFinal(list) {
-			return asArr(list).map(Number).filter(function (x) { return !badItems[x]; });
+		var activeSet = {};
+		asArr(r.finalActives).forEach(function (x) { activeSet[Number(x)] = true; });
+		function keepFinal(list, dropActive) {
+			return asArr(list).map(Number).filter(function (x) {
+				return !badItems[x] && !(dropActive && activeSet[x]);
+			});
 		}
+		var altStats = (r.altStats && typeof r.altStats === "object") ? r.altStats : null;
 		return {
 			time: r.time, date: r.date, day: r.day,
 			charId: r.charId, startChar: r.startChar, char: r.char,
@@ -509,8 +522,10 @@
 			route: asArr(r.route).map(fixFloor), forms: asArr(r.forms), shields: asArr(r.shields),
 			items: items, trinkets: asArr(r.trinkets), bosses: asArr(r.bosses),
 			finalTrinkets: asArr(r.finalTrinkets).map(Number),
-			finalActives: keepFinal(r.finalActives),
-			finalItems: keepFinal(r.finalItems),
+			finalActives: keepFinal(r.finalActives, false),
+			finalItems: keepFinal(r.finalItems, true),
+			altName: r.altName || "",
+			altStats: altStats,
 			stats: r.stats || {}
 		};
 	}
@@ -996,12 +1011,29 @@
 		stats.appendChild(statCell("luck", s.luck));
 		d.appendChild(stats);
 
+		// 双人/双形态的第二份属性（雅各&以扫 的以扫 / 堕化拉撒路另一形态）
+		var alt = r.altStats;
+		if (alt) {
+			var altStats = el("div", "stats alt");
+			altStats.appendChild(el("span", "alt-tag", (r.altName || "副角色") + "："));
+			["speed", "tears", "damage", "range", "shotspeed", "luck"].forEach(function (k) {
+				altStats.appendChild(statCell(k, alt[k]));
+			});
+			d.appendChild(altStats);
+		}
+
+		// 心：双人/双形态合并显示；店主/堕化店主用硬币心图标
+		var isKeeper = Number(r.charId) === 14 || Number(r.charId) === 33;
 		var hp = el("div", "hearts");
 		var heartSeq = [];
-		[["heart_red", "hearts"], ["heart_soul", "soul"], ["heart_black", "black"],
-		 ["heart_bone", "bone"], ["heart_rotten", "rotten"]].forEach(function (pair) {
-			var n = Math.floor(Number(s[pair[1]]) || 0);
-			for (var i = 0; i < n; i++) heartSeq.push(pair[0]);
+		var heartSrcs = alt ? [s, alt] : [s];
+		heartSrcs.forEach(function (src) {
+			[["heart_red", "hearts"], ["heart_soul", "soul"], ["heart_black", "black"],
+			 ["heart_bone", "bone"], ["heart_rotten", "rotten"]].forEach(function (pair) {
+				var n = Math.floor(Number(src[pair[1]]) || 0);
+				var icon = (isKeeper && pair[0] === "heart_red") ? "coin_heart" : pair[0];
+				for (var i = 0; i < n; i++) heartSeq.push(icon);
+			});
 		});
 		var maxShow = 12;
 		heartSeq.slice(0, maxShow).forEach(function (icon) {

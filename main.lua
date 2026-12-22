@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.36"
+local MOD_VERSION = "1.0.37"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -258,6 +258,34 @@ end
 -- Persistence is a plain TSV blob: the engine's json lib refused to encode our table, and
 -- we need it readable back without any JSON parser. One line per run, then two trailing
 -- columns for items ("id:name:count|...") and bosses ("a|b").
+-- 第二份属性（雅各&以扫的另一人 / 堕化拉撒路的另一形态）：
+-- 写成 11 个逗号分隔值：damage,tears,range,shotspeed,speed,luck,hearts,soul,black,bone,rotten
+local function packAltStats(st)
+	if type(st) ~= "table" then return "" end
+	local keys = { "damage", "tears", "range", "shotspeed", "speed", "luck",
+		"hearts", "soul", "black", "bone", "rotten" }
+	local out = {}
+	for i, k in ipairs(keys) do
+		out[i] = flat(st[k] ~= nil and tostring(st[k]) or "")
+	end
+	return table.concat(out, ",")
+end
+
+local function unpackAltStats(s)
+	if type(s) ~= "string" or s == "" then return nil end
+	local vals = {}
+	for v in (s .. ","):gmatch("(.-),") do vals[#vals + 1] = v end
+	if #vals < 6 then return nil end
+	local keys = { "damage", "tears", "range", "shotspeed", "speed", "luck",
+		"hearts", "soul", "black", "bone", "rotten" }
+	local out = {}
+	for i, k in ipairs(keys) do
+		local v = vals[i]
+		if i >= 7 then out[k] = tonumber(v) or 0 else out[k] = v or "" end
+	end
+	return out
+end
+
 local function serialize()
 	local lines = { string.format("RA1\t%d\t%d", state.enabled and 1 or 0, state.streak or 0) }
 	for _, r in ipairs(state.runs or {}) do
@@ -304,6 +332,8 @@ local function serialize()
 			.. "\t" .. table.concat(r.finalActives or {}, ",")
 			.. "\t" .. table.concat(r.finalItems or {}, ",")
 			.. "\t" .. flat(r.seedStr or "")
+			.. "\t" .. flat(r.altName or "")
+			.. "\t" .. flat(packAltStats(r.altStats))
 	end
 	return table.concat(lines, "\n")
 end
@@ -337,6 +367,7 @@ local function deserialize(data)
 			if #f >= 19 then
 				local items = {}
 				local bogusIds = {}
+				local rowCharId = tonumber(f[3]) or 0
 				for chunk in (f[20] or ""):gmatch("[^|]+") do
 					local id, name, count, quality, kind = chunk:match("^(%-?%d+):(.-):(%d+):(%d+):(%d+)$")
 					if not id then
@@ -351,7 +382,13 @@ local function deserialize(data)
 							bogusIds[tonumber(id)] = true
 							stateSanitized = true
 						else
-							items[#items + 1] = { id = tonumber(id), name = name, count = tonumber(count),
+							local cnt = tonumber(count) or 1
+							-- 堕化以撒（21）：8 格道具栏反复换道具产生的 ×2/×5 次数纠正为 1
+							if rowCharId == 21 and cnt ~= 1 then
+								cnt = 1
+								stateSanitized = true
+							end
+							items[#items + 1] = { id = tonumber(id), name = name, count = cnt,
 								quality = tonumber(quality) or 0, kind = tonumber(kind) or 0 }
 						end
 					end
@@ -360,6 +397,32 @@ local function deserialize(data)
 				for chunk in (f[21] or ""):gmatch("[^|]+") do
 					bosses[#bosses + 1] = chunk
 				end
+				local activeSet = {}
+				local finalActivesVal = (function()
+					local list = {}
+					for seg in tostring(f[38] or ""):gmatch("%d+") do
+						local v = tonumber(seg)
+						if v and not bogusIds[v] then
+							list[#list + 1] = v
+							activeSet[v] = true
+						end
+					end
+					return list
+				end)()
+				local finalItemsVal = (function()
+					local list = {}
+					for seg in tostring(f[39] or ""):gmatch("%d+") do
+						local v = tonumber(seg)
+						if v and not bogusIds[v] then
+							if activeSet[v] then
+								stateSanitized = true     -- 旧版把主动道具也塞进了最终持有被动
+							else
+								list[#list + 1] = v
+							end
+						end
+					end
+					return list
+				end)()
 				state.runs[#state.runs + 1] = {
 					time = f[1], seed = tonumber(f[2]) or 0, charId = tonumber(f[3]) or 0,
 					char = f[4], mode = f[5], stage = tonumber(f[6]) or 0,
@@ -403,23 +466,11 @@ local function deserialize(data)
 						for seg in tostring(f[37] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
 						return list
 					end)(),
-					finalActives = (function()
-						local list = {}
-						for seg in tostring(f[38] or ""):gmatch("%d+") do
-							local v = tonumber(seg)
-							if v and not bogusIds[v] then list[#list + 1] = v end
-						end
-						return list
-					end)(),
-					finalItems = (function()
-						local list = {}
-						for seg in tostring(f[39] or ""):gmatch("%d+") do
-							local v = tonumber(seg)
-							if v and not bogusIds[v] then list[#list + 1] = v end
-						end
-						return list
-					end)(),
+					finalActives = finalActivesVal,
+					finalItems = finalItemsVal,
 					seedStr = f[40] or "",
+					altName = f[41] or "",
+					altStats = unpackAltStats(f[42] or ""),
 					forms = (function()
 						local list = {}
 						for seg in (f[31] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
@@ -1783,6 +1834,7 @@ local GLITCHED_ID_MIN = 2147483648   -- 错误道具的乱码 id（如 429496729
 -- 结算时被当成「最终持有」写进记录，变成一堆只显示编号的假道具。
 -- 所以先问 ItemConfig：只有真正注册过的 id 才允许拿去问 HasCollectible。
 local validCollectibleIds = nil
+local validCollectibleIsActive = {}   -- id -> true 表示主动道具（ItemType == 3）
 
 local function collectibleConfig(id)
 	local okIc, ic = pcall(function() return Isaac.GetItemConfig() end)
@@ -1852,12 +1904,31 @@ local function getValidCollectibleIds()
 		end
 	end
 	for id = 1, last do
-		if collectibleExistsAt(ic, id) then
+		local ok, cfg = pcall(function() return ic:GetCollectible(id) end)
+		if ok and cfg ~= nil then
 			list[#list + 1] = id
+			validCollectibleIsActive[id] = (tonumber(cfg.Type) == 3)   -- ItemType.ITEM_ACTIVE
 		end
 	end
 	validCollectibleIds = list
 	return list
+end
+
+-- 当前玩家类型（拿不到就当 0）
+local function currentPlayerType()
+	local ok, t = pcall(function()
+		local p = Isaac.GetPlayer(0)
+		return p and p:GetPlayerType() or 0
+	end)
+	if ok and type(t) == "number" then return t end
+	return 0
+end
+
+-- 堕化以撒（21）：8 格道具栏，换第 9 件会把旧的丢回台座，反复换着拿会让同一道具累计 ×2、×5。
+-- 这些重复拾取不是「拿了多份」，次数一律记为 1。
+local function isTaintedIsaacRun()
+	if run and tonumber(run.startChar) == 21 then return true end
+	return currentPlayerType() == 21
 end
 
 local function addItem(id)
@@ -1891,7 +1962,7 @@ local function addItem(id)
 					k = (cfg and cfg.Type) or 0
 				end)
 			end
-			if k == 3 then          -- ItemType.ITEM_ACTIVE
+			if k == 3 or isTaintedIsaacRun() then          -- ItemType.ITEM_ACTIVE / 堕化以撒换道具
 				entry.count = 1
 			else
 				entry.count = (entry.count or 1) + 1
@@ -2374,14 +2445,14 @@ local function flushPickups()
 		pendingPickups = {}
 		return
 	end
-	local player = Isaac.GetPlayer(0)
-	if not player then
-		return
-	end
 	local frame = Isaac.GetFrameCount()
 	for i = #pendingPickups, 1, -1 do
 		local p = pendingPickups[i]
-		local ok, got = pcall(pickupAcquired, player, p)
+		-- 雅各&以扫 有两个人：必须用碰到这件东西的那个玩家去查，不能固定查玩家 0
+		local player = p.player or Isaac.GetPlayer(0)
+		if not player then player = Isaac.GetPlayer(0) end
+		local ok, got = false, false
+		if player then ok, got = pcall(pickupAcquired, player, p) end
 		if ok and got then
 			if p.kind == "item" then
 				addItem(p.id)
@@ -2445,7 +2516,7 @@ mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collid
 	end)
 
 	pendingPickups[#pendingPickups + 1] = {
-		kind = kind, id = id,
+		kind = kind, id = id, player = player,
 		before = tonumber(before) or 0, had = had == true,
 		deadline = Isaac.GetFrameCount() + PICKUP_TIMEOUT,
 	}
@@ -2674,84 +2745,221 @@ end
 -- 玩家状态快照：最终持有的道具/主动/饰品、面板、血量、套装、护盾。
 -- 「中断」是在下一局开局时才结算的，那时新的 player 已经顶掉了旧局的 player，
 -- 直接读会拿到新局的开局状态（比如挑战 45 的初始 错误技），所以退出前先存快照。
-captureSnapshot = function(player, ghostHint)
-	if not player then
+--
+-- 特殊角色：
+--   · 雅各&以扫（19/20）：两个 EntityPlayer，各自有独立道具/饰品/主动/血量/属性，
+--     用 GetOtherTwin() 拿到另一个；拾取记录也按「谁碰的」归属。
+--   · 堕化拉撒路（29/38）：平时只有一个 EntityPlayer，另一形态不在场（没长子名分时
+--     GetOtherTwin() 返回 nil）。每次在场就把它那一形态的道具/饰品/主动/血量/属性缓存到
+--     run.lazarusForms[形态]，结算时把两个形态合并；属性保留「当前形态 + 另一形态」两份。
+--   · 店长/堕化店主（14/33）：硬币心在 Lua 里就是红心容器（GetHearts），血量按红心读；
+--     但不能用「总血量为 0」判幽灵形态（它们血量归零只会是死亡，不会变白火游魂）。
+--   · 堕化以撒（21）：8 格道具栏反复换道具，次数见 addItem，恒为 1。
+local DUAL_JACOB = 19
+local DUAL_ESAU = 20
+local TYPE_TAINTED_LAZARUS = 29
+local TYPE_DEAD_TAINTED_LAZARUS = 38
+local TYPE_KEEPER = 14
+local TYPE_KEEPER_B = 33
+
+local function addUnique(list, v)
+	for _, x in ipairs(list) do
+		if x == v then return end
+	end
+	list[#list + 1] = v
+end
+
+local function addUniqueAll(list, src)
+	for _, v in ipairs(src or {}) do
+		addUnique(list, v)
+	end
+end
+
+local function snapshotOnePlayer(p, ghostHint)
+	if not p then
 		return nil
 	end
 	local function get(fn)
 		local ok, v = pcall(fn)
 		return ok and v or 0
 	end
-	local snap = { finalTrinkets = {}, finalActives = {}, finalItems = {}, forms = {}, shields = {} }
+	local part = { finalTrinkets = {}, finalActives = {}, finalItems = {}, forms = {}, shields = {} }
 
 	-- 饰品槽最多 4 个（挎包 / 肚脐），主动槽最多 3 个（书包 / 背包）
 	for slot = 0, 3 do
-		local ok, trinket = pcall(function() return player:GetTrinket(slot) end)
+		local ok, trinket = pcall(function() return p:GetTrinket(slot) end)
 		trinket = tonumber(trinket)
 		if ok and trinket and trinket > 0 then
-			snap.finalTrinkets[#snap.finalTrinkets + 1] = trinket
+			part.finalTrinkets[#part.finalTrinkets + 1] = trinket
 		end
 	end
 	for slot = 0, 2 do
-		local ok, item = pcall(function() return player:GetActiveItem(slot) end)
+		local ok, item = pcall(function() return p:GetActiveItem(slot) end)
 		item = tonumber(item)
 		if ok and item and item > 0 then
-			snap.finalActives[#snap.finalActives + 1] = item
+			part.finalActives[#part.finalActives + 1] = item
 		end
 	end
 	-- 只算能承伤的：已填充红心 + 魂心 + 黑心 + 骨心 + 腐心，金心不算
-	local halfHearts = get(function() return player:GetHearts() end)
-		+ get(function() return player:GetSoulHearts() end)
-		+ get(function() return player:GetBlackHearts() end)
-		+ get(function() return player:GetBoneHearts() end)
-		+ get(function() return player:GetRottenHearts() end)
-	snap.heartsTotal = math.floor(halfHearts / 2)
+	-- 店主/堕化店主的硬币心在引擎里就是红心容器，GetHearts() 读到的就是硬币心。
+	local halfHearts = get(function() return p:GetHearts() end)
+		+ get(function() return p:GetSoulHearts() end)
+		+ get(function() return p:GetBlackHearts() end)
+		+ get(function() return p:GetBoneHearts() end)
+		+ get(function() return p:GetRottenHearts() end)
+	part.halfHearts = halfHearts
+	part.heartsTotal = math.floor(halfHearts / 2)
 
-	-- 幽灵形态（下水道二白火 / 灵魂之石）：除游魂系外，活着且总血量归零 = 临时游魂态。
+	-- 幽灵形态（下水道二白火 / 灵魂之石）：除游魂系、店长系外，活着且总血量归零 = 临时游魂态。
 	-- 这种形态会给一个临时的神圣屏障（313），但它不是捡到的道具，不能记进道具 / 最终持有。
-	local ptype = get(function() return player:GetPlayerType() end)
+	local ptype = tonumber(get(function() return p:GetPlayerType() end)) or 0
+	part.ptype = ptype
 	local dead = false
-	pcall(function() dead = player:IsDead() == true end)
+	pcall(function() dead = p:IsDead() == true end)
 	local ghost = ghostHint == true
-	if not ghost and not dead and halfHearts == 0 and ptype ~= 10 and ptype ~= 31 then
+	if not ghost and not dead and halfHearts == 0
+		and ptype ~= 10 and ptype ~= 31
+		and ptype ~= TYPE_KEEPER and ptype ~= TYPE_KEEPER_B then
 		ghost = true
 	end
-	snap.ghostForm = ghost
+	part.ghost = ghost
 
 	-- 被动道具的最终持有：四面骰 / 创世记 / 血誓 / 骰子房 会把道具洗掉或吃掉，
 	-- 光靠"碰过台座"的记录对不上结算时的实际面板，这里按玩家身上真有的算。
-	-- 只遍历 ItemConfig 里真实存在的道具 id（见 getValidCollectibleIds 注释，避免未定义行为造假道具）。
+	-- 只遍历 ItemConfig 里真实存在的道具 id（见 getValidCollectibleIds 注释，避免未定义行为造假道具）；
+	-- 主动道具不进 finalItems（独立记在 finalActives，避免旧版「主动混进最终持有道具」）。
 	for _, id in ipairs(getValidCollectibleIds()) do
-		if not (ghost and id == 313) then
-			local ok, has = pcall(function() return player:HasCollectible(id) end)
+		if not (ghost and id == 313) and not validCollectibleIsActive[id] then
+			local ok, has = pcall(function() return p:HasCollectible(id) end)
 			if ok and has then
-				snap.finalItems[#snap.finalItems + 1] = id
+				part.finalItems[#part.finalItems + 1] = id
 			end
 		end
 	end
 
-	snap.stage = Game():GetLevel():GetStage()
-	snap.stats = snapshotStats(player)
-	snap.active = get(function() return player:GetActiveItem(0) end)
+	part.stats = snapshotStats(p)
+	part.active = 0
+	for slot = 0, 2 do
+		local ok, a = pcall(function() return p:GetActiveItem(slot) end)
+		a = tonumber(a)
+		if ok and a and a > 0 then
+			part.active = a
+			break
+		end
+	end
 	for f = 0, 20 do
-		local ok, has = pcall(function() return player:HasPlayerForm(f) end)
-		if ok and has then snap.forms[#snap.forms + 1] = f end
+		local ok, has = pcall(function() return p:HasPlayerForm(f) end)
+		if ok and has then part.forms[#part.forms + 1] = f end
 	end
 	local okForm, hasBaby = pcall(function()
-		return player:HasPlayerForm(PlayerForm.PLAYERFORM_BABY)
+		return p:HasPlayerForm(PlayerForm.PLAYERFORM_BABY)
 	end)
-	snap.baby = (okForm and hasBaby) and 1 or 0
+	part.baby = (okForm and hasBaby) and 1 or 0
 
 	-- 护盾：不算心，显示在最后一颗心右侧（幽灵形态的临时圣盾不算，游魂系自带圣盾代码在前）
 	local okM, hasM = pcall(function()
-		return player:GetEffects():HasCollectibleEffect(313)   -- 神圣屏障
+		return p:GetEffects():HasCollectibleEffect(313)   -- 神圣屏障
 	end)
-	if okM and hasM and not ghost then snap.shields[#snap.shields + 1] = "mantle" end
-	local okT, hasT = pcall(function() return player:HasTrinket(121) end)  -- 木十字架
-	if okT and hasT then snap.shields[#snap.shields + 1] = "cross" end
-	if (ptype == 10 or ptype == 31) and #snap.shields == 0 then
-		snap.shields[#snap.shields + 1] = "mantle"
+	if okM and hasM and not ghost then part.shields[#part.shields + 1] = "mantle" end
+	local okT, hasT = pcall(function() return p:HasTrinket(121) end)  -- 木十字架
+	if okT and hasT then part.shields[#part.shields + 1] = "cross" end
+	if (ptype == 10 or ptype == 31) and #part.shields == 0 then
+		part.shields[#part.shields + 1] = "mantle"
 	end
+	return part
+end
+
+captureSnapshot = function(player, ghostHint)
+	if not player then
+		return nil
+	end
+	local main = snapshotOnePlayer(player, ghostHint)
+	if not main then
+		return nil
+	end
+	local ptype = main.ptype
+	local parts = { main }
+	local seenType = { [ptype] = true }
+
+	local isDual = ptype == DUAL_JACOB or ptype == DUAL_ESAU
+		or ptype == TYPE_TAINTED_LAZARUS or ptype == TYPE_DEAD_TAINTED_LAZARUS
+	if isDual then
+		-- 雅各↔以扫；堕化拉撒路带长子名分时另一形态也会在这里返回
+		local okTwin, twin = pcall(function() return player:GetOtherTwin() end)
+		if okTwin and twin and twin ~= player then
+			local okType, ttype = pcall(function() return twin:GetPlayerType() end)
+			ttype = okType and tonumber(ttype) or 0
+			if ttype > 0 and not seenType[ttype] then
+				local part = snapshotOnePlayer(twin, nil)
+				if part then
+					parts[#parts + 1] = part
+					seenType[ttype] = true
+				end
+			end
+		end
+	end
+
+	-- 堕化拉撒路：两个形态各自在场时缓存快照（每 15 帧刷新），结算时合并两个形态
+	local isLazarusRun = ptype == TYPE_TAINTED_LAZARUS or ptype == TYPE_DEAD_TAINTED_LAZARUS
+		or (run and tonumber(run.startChar) == TYPE_TAINTED_LAZARUS)
+	if isLazarusRun and run then
+		run.lazarusForms = run.lazarusForms or {}
+		for _, part in ipairs(parts) do
+			if part.ptype == TYPE_TAINTED_LAZARUS or part.ptype == TYPE_DEAD_TAINTED_LAZARUS then
+				run.lazarusForms[part.ptype] = part
+			end
+		end
+		for _, key in ipairs({ TYPE_TAINTED_LAZARUS, TYPE_DEAD_TAINTED_LAZARUS }) do
+			local cached = run.lazarusForms[key]
+			if cached and not seenType[key] then
+				parts[#parts + 1] = cached
+				seenType[key] = true
+			end
+		end
+	end
+
+	local snap = {
+		finalTrinkets = {}, finalActives = {}, finalItems = {}, forms = {}, shields = {},
+		ghostForm = main.ghost, ptype = ptype,
+		stats = main.stats, active = main.active, baby = main.baby,
+		heartsTotal = 0, altName = "", altStats = nil,
+	}
+	for _, part in ipairs(parts) do
+		addUniqueAll(snap.finalTrinkets, part.finalTrinkets)
+		addUniqueAll(snap.finalActives, part.finalActives)
+		addUniqueAll(snap.finalItems, part.finalItems)
+		addUniqueAll(snap.forms, part.forms)
+		addUniqueAll(snap.shields, part.shields)
+		snap.heartsTotal = snap.heartsTotal + (tonumber(part.heartsTotal) or 0)
+		if part.baby == 1 then snap.baby = 1 end
+	end
+
+	-- 另一份属性（以扫 / 另一形态）单独存一份，不覆盖主属性
+	local altPart = nil
+	for _, part in ipairs(parts) do
+		if part ~= main and part.ptype ~= ptype then
+			altPart = part
+			break
+		end
+	end
+	if altPart then
+		local altNames = {
+			[DUAL_JACOB] = "雅各",
+			[DUAL_ESAU] = "以扫",
+			[TYPE_TAINTED_LAZARUS] = "存活形态",
+			[TYPE_DEAD_TAINTED_LAZARUS] = "死亡形态",
+		}
+		snap.altName = altNames[altPart.ptype] or ""
+		local st = altPart.stats or {}
+		snap.altStats = {
+			damage = st.damage, tears = st.tears, range = st.range,
+			shotspeed = st.shotspeed, speed = st.speed, luck = st.luck,
+			hearts = st.hearts, soul = st.soul, black = st.black or 0,
+			bone = st.bone or 0, rotten = st.rotten or 0,
+		}
+	end
+
+	snap.stage = Game():GetLevel():GetStage()
 	return snap
 end
 
@@ -2816,6 +3024,8 @@ finalizeRun = function(result)
 
 		run.stage = snap.stage
 		run.stats = snap.stats
+		run.altName = snap.altName or ""
+		run.altStats = snap.altStats
 		run.heartsTotal = snap.heartsTotal
 		run.active = snap.active
 		run.forms = snap.forms
@@ -2825,6 +3035,8 @@ finalizeRun = function(result)
 		run.finalTrinkets, run.finalActives, run.finalItems = {}, {}, {}
 		run.stage = run.stage or 0
 		run.stats = {}
+		run.altName = ""
+		run.altStats = nil
 		run.forms, run.shields = {}, {}
 		run.heartsTotal = run.heartsTotal or 0
 		run.active = run.active or 0
@@ -3018,6 +3230,8 @@ writeViewerData = function()
 					hearts = st.hearts, soul = st.soul, black = st.black or 0,
 					bone = st.bone or 0, rotten = st.rotten or 0,
 					coins = st.coins, bombs = st.bombs, keys = st.keys },
+				altName = r.altName or "",
+				altStats = r.altStats,
 				items = r.items or {}, trinkets = r.trinkets or {}, bosses = bosses,
 				finalTrinkets = r.finalTrinkets or {},
 				finalActives = r.finalActives or {},
@@ -3658,7 +3872,9 @@ local function panelRowsItems(r, maxW)
 	rows[#rows + 1] = { t = "text", s = "虚线 = 非最终持有", col = PANEL_C.muted, sc = PANEL_SM, h = 17 }
 	section("主动道具（" .. #actives .. "）", toCells(actives, finalActives, true))
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
-	section("被动道具（" .. #passives .. "）", toCells(passives, finalItems))
+	-- 堕化以撒（21）道具栏反复交换：旧记录里的 ×N 次数也不显示（次数恒为 1）
+	local hidePassiveCount = tonumber(r.charId) == 21
+	section("被动道具（" .. #passives .. "）", toCells(passives, finalItems, hidePassiveCount))
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 
 	local trinketCells = {}
@@ -3987,28 +4203,54 @@ local function panelRenderOverview(r, x, y, w)
 		seedLine = "未记录种子"
 	end
 	panelText(tx, cy + 39, seedLine, PANEL_C.muted, PANEL_SM)
+	-- 双人/双形态：第二份属性用灰字显示（/ 后面），这里标注灰字是哪一位
+	local altStats = r.altStats
+	local altName = tostring(r.altName or "")
+	if type(altStats) == "table" and altName ~= "" then
+		local legend = "灰字 = " .. altName
+		local lw = panelTextW(legend, PANEL_SM)
+		if tx + panelTextW(seedLine, PANEL_SM) + 10 <= x + w - 12 - lw then
+			panelText(x + w - 12 - lw, cy + 39, legend, PANEL_C.muted, PANEL_SM)
+		end
+	end
 
-	-- 属性条：一张卡片 6 列（图标 + 数值 + 名称）
+	-- 属性条：一张卡片 6 列（图标 + 数值 + 名称）；
+	-- 双人/双形态时数值显示为「主值/次值」（主白、次灰），卡片加高一点避免挤
 	local sy = cy + hh + 8
-	local sh = 56
+	local hasAlt = type(altStats) == "table"
+	local sh = hasAlt and 62 or 56
 	panelCard(x, sy, w, sh, 4, PANEL_C.card, PANEL_C.line)
 	local cells = {
-		{ PANEL_ICON.damage, "伤害", st.damage },
-		{ PANEL_ICON.tears, "射速", st.tears },
-		{ PANEL_ICON.range, "射程", st.range },
-		{ PANEL_ICON.shotspeed, "弹速", st.shotspeed },
-		{ PANEL_ICON.speed, "移速", st.speed },
-		{ PANEL_ICON.luck, "幸运", st.luck },
+		{ PANEL_ICON.damage, "伤害", st.damage, "damage" },
+		{ PANEL_ICON.tears, "射速", st.tears, "tears" },
+		{ PANEL_ICON.range, "射程", st.range, "range" },
+		{ PANEL_ICON.shotspeed, "弹速", st.shotspeed, "shotspeed" },
+		{ PANEL_ICON.speed, "移速", st.speed, "speed" },
+		{ PANEL_ICON.luck, "幸运", st.luck, "luck" },
 	}
 	local colW = math.floor(w / 6)
 	for i, c in ipairs(cells) do
 		local cx = x + (i - 1) * colW
 		local mid = cx + math.floor(colW / 2)
 		if i > 1 then panelRect(cx, sy + 10, 1, sh - 20, PANEL_C.line) end
-		panelIcon(c[1], mid - 8, sy + 7, nil, 1.0)
-		local val = c[3] ~= nil and tostring(c[3]) or "—"
-		panelText(mid - math.floor(panelTextW(val, PANEL_S) / 2), sy + 25, val, PANEL_C.text, PANEL_S)
-		panelText(mid - math.floor(panelTextW(c[2], PANEL_SM) / 2), sy + 41, c[2], PANEL_C.muted, PANEL_SM)
+		if hasAlt then
+			panelIcon(c[1], mid - 8, sy + 5, nil, 1.0)
+			panelText(mid - math.floor(panelTextW(c[2], PANEL_SM) / 2), sy + 23, c[2], PANEL_C.muted, PANEL_SM)
+			local pv = c[3] ~= nil and tostring(c[3]) or "—"
+			local av = altStats[c[4]] ~= nil and tostring(altStats[c[4]]) or "—"
+			local pw = panelTextW(pv, PANEL_S)
+			local sw = panelTextW("/", PANEL_S)
+			local aw = panelTextW(av, PANEL_S)
+			local vx = mid - math.floor((pw + sw + aw) / 2)
+			panelText(vx, sy + 41, pv, PANEL_C.text, PANEL_S)
+			panelText(vx + pw, sy + 41, "/", PANEL_C.muted, PANEL_S)
+			panelText(vx + pw + sw, sy + 41, av, PANEL_C.dim, PANEL_S)
+		else
+			panelIcon(c[1], mid - 8, sy + 7, nil, 1.0)
+			local val = c[3] ~= nil and tostring(c[3]) or "—"
+			panelText(mid - math.floor(panelTextW(val, PANEL_S) / 2), sy + 25, val, PANEL_C.text, PANEL_S)
+			panelText(mid - math.floor(panelTextW(c[2], PANEL_SM) / 2), sy + 41, c[2], PANEL_C.muted, PANEL_SM)
+		end
 	end
 
 	-- 硬币 / 炸弹 / 钥匙（图标 + 数量，靠左三列；右侧剩余空间给死因）

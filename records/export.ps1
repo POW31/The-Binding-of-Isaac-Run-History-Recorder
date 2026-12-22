@@ -116,8 +116,31 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 	if ($f.Count -ge 39 -and $f[38]) {
 		$finalItems = @($f[38].Split(",") | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
 	}
+	# 旧版把主动道具也写进了 finalItems；主动道具单独在 finalActives 里
+	if ($finalActives.Count -gt 0) {
+		$finalItems = @($finalItems | Where-Object { $finalActives -notcontains $_ })
+	}
+	if ($f.Count -ge 3 -and $f[2] -eq "21") {
+		# 堕化以撒 8 格换道具：反复换拿次数恒为 1
+		foreach ($it in $items) { $it.count = 1 }
+	}
 	$seedStr = ""
 	if ($f.Count -ge 40) { $seedStr = [string]$f[39] }
+	# 第 41-42 列：第二份属性（雅各&以扫 的另一人 / 堕化拉撒路的另一形态）
+	$altName = ""
+	if ($f.Count -ge 41) { $altName = [string]$f[40] }
+	$altStats = $null
+	if ($f.Count -ge 42 -and $f[41]) {
+		$av = $f[41].Split(",")
+		if ($av.Count -ge 11) {
+			$altStats = [pscustomobject]@{
+				damage = $av[0]; tears = $av[1]; range = $av[2]; shotspeed = $av[3]
+				speed = $av[4]; luck = $av[5]
+				hearts = [double]$av[6]; soul = [double]$av[7]
+				black = [double]$av[8]; bone = [double]$av[9]; rotten = [double]$av[10]
+			}
+		}
+	}
 
 	$runs += [pscustomobject]@{
 		time     = $f[0]
@@ -134,6 +157,8 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 		shields = $shieldsVal
 		seed   = [long]$f[1]
 		seedStr = $seedStr
+		altName = $altName
+		altStats = $altStats
 		charId = [int]$f[2]
 		char   = $f[3]
 		mode   = $f[4]

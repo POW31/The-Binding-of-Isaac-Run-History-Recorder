@@ -77,30 +77,32 @@ local function playerObj()
 	function p:ToPlayer() return self end
 	function p:GetPlayerType() return self._type end
 	HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
-	function p:GetHearts() return HEARTS_RED end
-	function p:GetSoulHearts() return SOUL_HALF end
-	function p:IsDead() return IS_DEAD end
+	function p:GetHearts() return self._hearts_red or HEARTS_RED end
+	function p:GetSoulHearts() return self._soul_half or SOUL_HALF end
+	function p:IsDead() if self._dead ~= nil then return self._dead end return IS_DEAD end
 	function p:GetBlackHearts() return 0 end
 	function p:GetBoneHearts() return 0 end
 	function p:GetRottenHearts() return 0 end
 	function p:GetNumCoins() return 3 end
 	function p:GetNumBombs() return 1 end
 	function p:GetNumKeys() return 0 end
-	function p:GetTrinket(slot) return TRINKET_SLOTS[slot] or 0 end
-	function p:GetActiveItem(slot) return ACTIVE_SLOTS[slot or 0] or 0 end
+	function p:GetTrinket(slot) return (self._trinkets or TRINKET_SLOTS)[slot] or 0 end
+	function p:GetActiveItem(slot) return (self._actives or ACTIVE_SLOTS)[slot or 0] or 0 end
 	function p:HasPlayerForm() return false end
 	function p:GetEffects() return { HasCollectibleEffect = function() return false end } end
 	function p:HasTrinket(id)
-		for _, t in pairs(TRINKET_SLOTS) do if t == id then return true end end
+		for _, t in pairs(self._trinkets or TRINKET_SLOTS) do if t == id then return true end end
 		return false
 	end
+	function p:GetOtherTwin() return self._twin end
 	function p:HasCollectible(id)
-		if (COLLECTIBLE_OWNED[id] or 0) > 0 then return true end
+		local own = self._owned or COLLECTIBLE_OWNED
+		if (own[id] or 0) > 0 then return true end
 		-- 复现真实游戏未定义行为：对不存在的 id（原版空洞 43/61/666 等、未注册区 2000+）随机返回 true
 		if type(id) == "number" and (VANILLA_HOLES[id] or (id >= 2000 and id <= 2100)) then return true end
 		return false
 	end
-	function p:GetCollectibleNum(id) return COLLECTIBLE_OWNED[id] or 0 end
+	function p:GetCollectibleNum(id) return (self._owned or COLLECTIBLE_OWNED)[id] or 0 end
 	p.ControlsEnabled = true
 	return p
 end
@@ -340,12 +342,12 @@ if cols[29] ~= want then error("路线不对：\n  期望 " .. want .. "\n  实�
 if cols[7] ~= "失败" then error("isGameOver=true 应该记失败，实际 " .. cols[7]) end
 if cols[37] ~= "13,66" then error("最终饰品应为 13,66，实际 " .. cols[37]) end
 if cols[38] ~= "105,485" then error("最终主动应为 105,485，实际 " .. cols[38]) end
-if cols[39] ~= "105,456,485" then error("最终持有道具应为 105,456,485，实际 " .. cols[39]) end
+if cols[39] ~= "456" then error("最终持有被动道具应为 456，实际 " .. cols[39]) end
 if cols[40] ~= "TEST SEED" then error("种子串应为 TEST SEED，实际 " .. cols[40]) end
 if cols[20]:find("456:", 1, true) == nil then error("没碰过台座但最终持有的 456 应该补进道具列表") end
 local js = table.concat(FILES["mods/RunArchive/records/records.js"] or {}, "")
 if js == "" then error("records.js 没写") end
-for _, frag in ipairs({ '"finalTrinkets":[13,66]', '"finalActives":[105,485]', '"finalItems":[105,456,485]' }) do
+for _, frag in ipairs({ '"finalTrinkets":[13,66]', '"finalActives":[105,485]', '"finalItems":[456]' }) do
 	if not js:find(frag, 1, true) then error("records.js 缺字段 " .. frag) end
 end
 if not js:find('"seedStr":"TEST SEED"', 1, true) then error("records.js 缺 seedStr") end
@@ -737,6 +739,131 @@ if not mi:find("1100:item1100", 1, true) then error("高编号 mod 道具 1100 �
 local mf = tostring(mr[39])
 if not mf:find("733", 1, true) or not mf:find("1100", 1, true) then error("最终持有应含 mod 道具：" .. mf) end
 print("mod 道具 id 校验通过")
+
+print("== 雅各和以扫：双人合并 ==")
+COLLECTIBLE_OWNED = { [122] = 1 }
+TRINKET_SLOTS = { [0] = 13 }
+ACTIVE_SLOTS = { [0] = 105 }
+HEARTS_RED, SOUL_HALF, IS_DEAD = 4, 0, false
+PLAYER._type = 19
+PLAYER.Damage = 5.0
+local esau = playerObj()
+HEARTS_RED, SOUL_HALF, IS_DEAD = 4, 0, false   -- playerObj() 会重置全局血量，重新设回雅各的
+esau._type = 20
+esau._owned = { [456] = 1 }
+esau._trinkets = { [0] = 66 }
+esau._actives = { [0] = 485 }
+esau._hearts_red, esau._soul_half = 6, 2
+esau.Damage = 7.0
+PLAYER._twin = esau
+esau._twin = PLAYER
+CHALLENGE = 0
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+-- 以扫（副玩家）碰的道具，必须归属到以扫并记进道具列表
+fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 101 }, esau)
+esau._owned[101] = 1
+frames(5)
+frames(700)
+fire("MC_POST_GAME_END", true)
+local jr = newestRow(CAPTURED)
+local jItems = tostring(jr[20])
+if not jItems:find("101:", 1, true) then error("以扫捡的 101 没记上：" .. jItems) end
+if tostring(jr[37]) ~= "13,66" then error("最终饰品应合并 13,66，实际 " .. tostring(jr[37])) end
+if tostring(jr[38]) ~= "105,485" then error("最终主动应合并 105,485，实际 " .. tostring(jr[38])) end
+if tostring(jr[39]) ~= "122,101,456" then error("最终被动应合并 122,101,456（按 id 排序），实际 " .. tostring(jr[39])) end
+if tostring(jr[28]) ~= "6" then error("血量应两人相加 6 颗，实际 " .. tostring(jr[28])) end
+if tostring(jr[26]) ~= "105" then error("active 应取主角色 105，实际 " .. tostring(jr[26])) end
+if tostring(jr[41]) ~= "以扫" then error("altName 应为以扫，实际 " .. tostring(jr[41])) end
+local jAlt = tostring(jr[42]):match("^([^,]*)")
+if jAlt ~= "7.0" then error("以扫伤害应为 7.0，实际 " .. tostring(jAlt)) end
+local jsJ = table.concat(FILES["mods/RunArchive/records/records.js"] or {}, "")
+if not jsJ:find('"altName":"以扫"', 1, true) then error("records.js 缺 altName") end
+PLAYER._twin = nil; esau._twin = nil
+PLAYER._type = 7; PLAYER.Damage = 5.0
+print("雅各和以扫 校验通过")
+
+print("== 堕化拉撒路：双形态合并 ==")
+ACTIVE_SLOTS = { [0] = 711 }
+TRINKET_SLOTS = { [0] = 13 }
+COLLECTIBLE_OWNED = { [122] = 1 }
+HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
+PLAYER._type = 29
+PLAYER.Damage = 3.5
+CHALLENGE = 0
+fire("MC_POST_GAME_STARTED", false)
+frames(20)   -- 缓存存活形态：122 / 饰品13 / 主动711 / 3 红心
+PLAYER._type = 38
+COLLECTIBLE_OWNED = { [456] = 1 }
+TRINKET_SLOTS = { [0] = 66 }
+ACTIVE_SLOTS = { [0] = 711 }
+HEARTS_RED, SOUL_HALF = 0, 4   -- 死亡形态：2 魂心
+PLAYER.Damage = 7.0
+frames(20)   -- 当前为死亡形态：456 / 饰品66
+frames(700)
+fire("MC_POST_GAME_END", true)
+local lr = newestRow(CAPTURED)
+if tostring(lr[39]) ~= "456,122" then error("双形态最终被动应合并 456,122（当前形态在前），实际 " .. tostring(lr[39])) end
+if tostring(lr[38]) ~= "711" then error("双形态最终主动应为 711，实际 " .. tostring(lr[38])) end
+if tostring(lr[37]) ~= "66,13" then error("双形态最终饰品应合并 66,13，实际 " .. tostring(lr[37])) end
+if tostring(lr[28]) ~= "5" then error("双形态血量应相加 5 颗，实际 " .. tostring(lr[28])) end
+if tostring(lr[41]) ~= "存活形态" then error("altName 应为存活形态，实际 " .. tostring(lr[41])) end
+local lAlt = tostring(lr[42]):match("^([^,]*)")
+if lAlt ~= "3.5" then error("存活形态伤害应为 3.5，实际 " .. tostring(lAlt)) end
+if tostring(lr[26]) ~= "711" then error("active 应取到次要槽的 711，实际 " .. tostring(lr[26])) end
+PLAYER._type = 7; PLAYER.Damage = 5.0
+HEARTS_RED, SOUL_HALF = 6, 0
+print("堕化拉撒路 校验通过")
+
+print("== 堕化以撒：换道具次数恒为 1 ==")
+COLLECTIBLE_OWNED = {}
+TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
+PLAYER._type = 21
+CHALLENGE = 0
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+for i = 1, 4 do
+	fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 122 }, PLAYER)
+	COLLECTIBLE_OWNED[122] = 1
+	frames(20)
+	COLLECTIBLE_OWNED[122] = 0
+	frames(20)
+end
+COLLECTIBLE_OWNED[122] = 1
+frames(700)
+fire("MC_POST_GAME_END", true)
+local tr = newestRow(CAPTURED)
+local tItems = tostring(tr[20])
+local tCnt = tonumber(tItems:match("122:[^:]+:(%d+):"))
+if tCnt ~= 1 then error("堕化以撒道具次数应恒为 1：" .. tItems) end
+PLAYER._type = 7; COLLECTIBLE_OWNED = {}
+print("堕化以撒 校验通过")
+
+print("== 店主/堕化店主：硬币心血量 ==")
+COLLECTIBLE_OWNED = { [313] = 1 }
+TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+PLAYER._type = 14
+HEARTS_RED, SOUL_HALF, IS_DEAD = 4, 0, false   -- 2 颗硬币心（半心单位=4）
+CHALLENGE = 0
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+frames(700)
+fire("MC_POST_GAME_END", true)
+local kr = newestRow(CAPTURED)
+if tostring(kr[28]) ~= "2" then error("店主硬币心应记 2 颗，实际 " .. tostring(kr[28])) end
+if not tostring(kr[39]):find("313", 1, true) then error("店主正常持有 313 不应被当幽灵排除") end
+-- 硬币心读数为 0 时也不能把店主误判成幽灵形态（否则 313 会被当临时圣盾丢掉）
+PLAYER._type = 33
+HEARTS_RED, SOUL_HALF, IS_DEAD = 0, 0, false
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+frames(700)
+fire("MC_POST_GAME_END", true)
+local kr2 = newestRow(CAPTURED)
+if not tostring(kr2[39]):find("313", 1, true) then error("堕化店主 0 心读数不应触发幽灵形态：" .. tostring(kr2[39])) end
+PLAYER._type = 7; HEARTS_RED, SOUL_HALF = 6, 0; COLLECTIBLE_OWNED = {}
+print("店主硬币心 校验通过")
 
 print("== 旧记录里的假道具读档清理 ==")
 local tagLine = tostring(MODDATA_STORE):match("^(RA2\t[^\n]*\n)")
