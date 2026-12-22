@@ -1,5 +1,14 @@
 # 更新日志
 
+## 1.0.22（2026-12-22）
+
+- **修复 F7 面板没有底板/卡片**：`white.anm2` 加载后没 `Play("idle")`（帧未激活，Sprite 不绘制）；
+  同时把白图 pivot 改成居中（`XPivot/YPivot=2`）并按中心渲染，深色底板/金边/卡片终于能显示。
+- **面板压到 HUD 之上**：打开面板时隐藏原版 HUD（`Game():GetHUD():SetVisible(false)`，关闭/受伤/切层恢复），
+  并把面板渲染回调设为 `CallbackPriority.LATE`，尽量盖住其它 mod 落在 `POST_RENDER` 的图层。
+- **F8 不再卡 1 秒**：耗时日志显示 `write=2ms open=1066ms`，卡顿来自 `os.execute("start ...")`
+  等 cmd 进程结束；改用 `io.popen` 只启动不等待（句柄下次打开时回收），写数据仍只在内容变化时进行。
+
 ## 1.0.21（2026-12-22）
 
 - **修复 F7 面板打开后角色锁住但看不到面板**：绘制矩形时把 `KColor` 传给了 `Sprite.Color`（需要 `Color`），

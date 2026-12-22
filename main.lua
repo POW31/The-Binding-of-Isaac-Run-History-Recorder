@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.21"
+local MOD_VERSION = "1.0.22"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2881,15 +2881,31 @@ writeViewerData = function()
 	end
 end
 
+local viewerHandle = nil
+
 local function openViewer()
 	if not hasOs() then
 		return
 	end
 	local cmd = 'start "" "' .. viewerPath() .. '"'
-	local ok, code = pcall(function()
-		return os.execute(cmd)
-	end)
-	Isaac.DebugString("[RunArchive] open viewer: " .. tostring(ok) .. " / " .. tostring(code) .. " / " .. cmd)
+	-- os.execute 会等 cmd 进程结束（实测约 1 秒，游戏冻住）；
+	-- io.popen 只启动不读取，立刻返回，句柄留到下一次打开时再收掉
+	local okPipe, handle = false, nil
+	if type(io) == "table" and io.popen then
+		okPipe, handle = pcall(io.popen, cmd)
+	end
+	if okPipe and handle then
+		if viewerHandle and viewerHandle.close then
+			pcall(viewerHandle.close, viewerHandle)
+		end
+		viewerHandle = handle
+		Isaac.DebugString("[RunArchive] open viewer: async / " .. cmd)
+	else
+		local ok, code = pcall(function()
+			return os.execute(cmd)
+		end)
+		Isaac.DebugString("[RunArchive] open viewer: sync " .. tostring(ok) .. " / " .. tostring(code) .. " / " .. cmd)
+	end
 end
 
 refreshEnabled = function()
@@ -2931,7 +2947,7 @@ local PANEL_C = {
 	accent = { 0.45, 0.36, 0.72, 1 },
 }
 
-local panel = { open = false, sel = 1, page = 0, prevControls = true, font = nil, white = nil }
+local panel = { open = false, sel = 1, page = 0, prevControls = true, hudWasVisible = nil, font = nil, white = nil }
 
 do
 	local ok, err = pcall(function()
@@ -2950,6 +2966,7 @@ do
 		end
 		local s = Sprite()
 		s:Load("gfx/ui/white.anm2", true)
+		pcall(function() s:Play("idle", true) end)   -- 不播放的话 Frame 没内容，画不出来
 		panel.white = s
 	end)
 	if not ok then
@@ -2961,7 +2978,7 @@ local function panelRect(x, y, w, h, col)
 	if not panel.white then return end
 	panel.white.Color = Color(col[1], col[2], col[3], col[4] or 1)
 	panel.white.Scale = Vector(w / 4, h / 4)
-	panel.white:Render(Vector(x, y))
+	panel.white:Render(Vector(x + w / 2, y + h / 2))
 end
 
 local function panelText(x, y, text, col, scale)
@@ -3256,6 +3273,14 @@ local function panelToggle(open)
 		local ok, cur = pcall(function() return p.ControlsEnabled end)
 		panel.prevControls = (not ok) or cur ~= false
 		pcall(function() p.ControlsEnabled = false end)
+		-- 面板打开时藏起原版 HUD（心/道具/小地图等），关闭时恢复原状态
+		pcall(function()
+			local hud = Game():GetHUD()
+			if hud then
+				panel.hudWasVisible = (hud.IsVisible and hud:IsVisible()) or true
+				hud:SetVisible(false)
+			end
+		end)
 		Isaac.DebugString("[RunArchive] panel opened (runs=" .. tostring(#(state.runs or {})) .. ")")
 	else
 		if not panel.open then return end
@@ -3264,6 +3289,13 @@ local function panelToggle(open)
 		if p then
 			pcall(function() p.ControlsEnabled = panel.prevControls end)
 		end
+		pcall(function()
+			local hud = Game():GetHUD()
+			if hud and panel.hudWasVisible ~= nil then
+				hud:SetVisible(panel.hudWasVisible ~= false)
+			end
+		end)
+		panel.hudWasVisible = nil
 	end
 end
 
@@ -3473,7 +3505,8 @@ mod:AddCallback(ModCallbacks.MC_ENTITY_TAKE_DMG, function(_, entity, amount, fla
 	end
 end)
 
-mod:AddCallback(ModCallbacks.MC_POST_RENDER, function()
+local PANEL_PRIORITY = (CallbackPriority and CallbackPriority.LATE) or 100
+mod:AddPriorityCallback(ModCallbacks.MC_POST_RENDER, PANEL_PRIORITY, function()
 	panelTick()
 	if panel.open then
 		panelRender()

@@ -23,6 +23,10 @@ function RegisterMod(name, version)
 		MODDATA_STORE = blob
 		CAPTURED = blob:match("^RA2\t[^\n]*\n(.*)$") or blob
 	end
+	m.AddPriorityCallback = function(_, id, prio, fn)
+		callbacks[id] = callbacks[id] or {}
+		table.insert(callbacks[id], fn)
+	end
 	m.LoadData = function() return MODDATA_STORE end
 	m.HasData = function() return false end
 	return m
@@ -122,6 +126,13 @@ end
 Seeds = { Seed2String = function(x) return "TEST SEED" end }
 function GAME.IsGreedMode() return false end
 function GAME.IsPaused() return PAUSED == true end
+HUD_VISIBLE = true
+function GAME.GetHUD()
+	return {
+		IsVisible = function() return HUD_VISIBLE end,
+		SetVisible = function(_, v) HUD_VISIBLE = v end,
+	}
+end
 function GAME.Difficulty() return 1 end
 GAME.Difficulty = 1
 function Game() return GAME end
@@ -158,6 +169,7 @@ end
 function Sprite()
 	local sp = {}
 	function sp:Load(path, fromMod) self.path = path end
+	function sp:Play(name) self.playing = name end
 	function sp:Render(pos) end
 	return sp
 end
@@ -528,6 +540,7 @@ TRIGGERED[Keyboard.KEY_F7] = true
 fire("MC_POST_RENDER")
 TRIGGERED = {}
 if PLAYER.ControlsEnabled ~= false then error("打开面板应禁用玩家操作") end
+if HUD_VISIBLE ~= false then error("打开面板应隐藏 HUD") end
 local log = table.concat(DRAW_LOG, "|")
 if not log:find("对局档案", 1, true) then error("面板标题没渲染：" .. log:sub(1, 160)) end
 if not log:find("RUN ARCHIVE", 1, true) then error("面板副标没渲染") end
@@ -565,6 +578,7 @@ TRIGGERED[Keyboard.KEY_F7] = true
 fire("MC_POST_RENDER")
 TRIGGERED = {}
 if PLAYER.ControlsEnabled ~= true then error("关闭面板应恢复玩家操作") end
+if HUD_VISIBLE ~= true then error("关闭面板应恢复 HUD") end
 
 -- 打开后切层会自动关闭并恢复操作
 TRIGGERED[Keyboard.KEY_F7] = true
