@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.31"
+local MOD_VERSION = "1.0.32"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -167,6 +167,20 @@ end
 
 local function hasOs()
 	return type(os) == "table" and os.execute ~= nil
+end
+
+-- 毫秒时钟：Repentance / Repentance+ 都有 Isaac.GetTime；万一旧版本没有则退回 os.time / 帧数，
+-- 避免非 Plus 的忏悔版在结算或拾取时因为 nil 调用报错。
+local function nowMs()
+	if Isaac.GetTime then
+		local ok, t = pcall(Isaac.GetTime)
+		if ok and type(t) == "number" then return t end
+	end
+	if os and os.time then
+		local ok, t = pcall(os.time)
+		if ok and type(t) == "number" then return t * 1000 end
+	end
+	return math.floor((Isaac.GetFrameCount() or 0) * 1000 / 60)
 end
 
 -- Minimal JSON writer. The engine's json.encode threw on our table ("save encode failed"),
@@ -718,8 +732,8 @@ local function beginRun()
 	end
 
 	run = {
-		startMs = Isaac.GetTime(),
-		lastSeenMs = Isaac.GetTime(),
+		startMs = nowMs(),
+		lastSeenMs = nowMs(),
 		pausedMs = 0,           -- F7 面板打开期间累计的毫秒数，结算时长时扣掉
 		startChar = startChar,
 		time = stamp(),
@@ -2361,7 +2375,7 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 	if not run or not state.enabled then
 		return
 	end
-	run.lastSeenMs = Isaac.GetTime()
+	run.lastSeenMs = nowMs()
 	-- 每 15 帧（约 0.25 秒）存一份玩家快照，退出时靠它结算旧局
 	local frame = Isaac.GetFrameCount()
 	if not run.snap or frame - (run.snapFrame or 0) >= 15 then
@@ -2380,7 +2394,7 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 
 	local pending = run.pendingBoss
 	if not pending then
-		pending = { names = {}, seen = {}, kind = nil, armed = false, enteredMs = Isaac.GetTime() }
+		pending = { names = {}, seen = {}, kind = nil, armed = false, enteredMs = nowMs() }
 		run.pendingBoss = pending
 	end
 
@@ -2413,7 +2427,7 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 		end
 	end
 
-	local ms = math.max(0, Isaac.GetTime() - (pending.enteredMs or Isaac.GetTime()))
+	local ms = math.max(0, nowMs() - (pending.enteredMs or nowMs()))
 	local clock = string.format("%02d:%02d", math.floor(ms / 60000), math.floor(ms / 1000) % 60)
 	local name = (#pending.names > 0) and table.concat(pending.names, "+") or "未知Boss"
 	addBoss(string.format("%s@%s@%s@%d", name, clock, tostring(pending.kind or 0), math.floor(ms / 1000)))
@@ -2638,14 +2652,14 @@ finalizeRun = function(result)
 	local player = Isaac.GetPlayer(0)
 
 	-- 时长：正常结束用当前时间，中断局用最后一次在游戏里的时间（避免把挂机在主菜单算进去）
-	local endMs = Isaac.GetTime()
+	local endMs = nowMs()
 	if result == "中断" and run.lastSeenMs then
 		endMs = run.lastSeenMs
 	end
 	local pausedMs = tonumber(run.pausedMs) or 0
 	if panel and panel.open and panel.openedMs then
 		-- 结算时面板还开着：把这一段也算进去
-		pausedMs = pausedMs + math.max(0, Isaac.GetTime() - panel.openedMs)
+		pausedMs = pausedMs + math.max(0, nowMs() - panel.openedMs)
 	end
 	local duration = math.floor(math.max(0, endMs - (run.startMs or endMs) - pausedMs) / 1000)
 	if duration < MIN_RUN_SECONDS then
@@ -2772,7 +2786,7 @@ mod:AddCallback(ModCallbacks.MC_POST_GAME_END, function(_, isGameOver)
 end)
 
 -- ==================== Mod Config Menu ====================
-local function registerMCM()
+local function registerMCMImpl()
 	if not (ModConfigMenu and ModConfigMenu.AddBooleanSetting) then
 		Isaac.DebugString("[RunArchive] ModConfigMenu not found, settings come from records/config.txt")
 		return
@@ -2792,6 +2806,14 @@ local function registerMCM()
 	ModConfigMenu.AddText(MCM_CAT, nil, "（或直接打开 records\\viewer.html）")
 	ModConfigMenu.AddText(MCM_CAT, nil, "F8：立即导出并在浏览器打开")
 	ModConfigMenu.AddText(MCM_CAT, nil, "F8 需启动参数 --luadebug")
+end
+
+-- 不同 MCM 版本签名可能不同；注册失败只影响游戏内设置菜单，不影响记录功能
+local function registerMCM()
+	local ok, err = pcall(registerMCMImpl)
+	if not ok then
+		Isaac.DebugString("[RunArchive] MCM register skipped: " .. tostring(err))
+	end
 end
 
 -- MCM keeps the toggle in its own config table; read it instead of duplicating state.
@@ -3141,8 +3163,10 @@ local function panelText(x, y, text, col, scale)
 	if panel.font then
 		panel.font:DrawStringScaledUTF8(text, x, y, scale, scale,
 			KColor(col[1], col[2], col[3], col[4] or 1), 0, false)
-	else
+	elseif Isaac.RenderScaledText then
 		Isaac.RenderScaledText(text, x, y, scale, scale, col[1], col[2], col[3], col[4] or 1)
+	elseif Isaac.RenderText then
+		Isaac.RenderText(text, x, y, scale, scale, col[1], col[2], col[3], col[4] or 1)
 	end
 end
 
@@ -3637,7 +3661,7 @@ local function panelToggle(open)
 		panel.sel = 1
 		panel.scroll = 0
 		panel.maxScroll = 0
-		panel.openedMs = Isaac.GetTime()
+		panel.openedMs = nowMs()
 		local ok, cur = pcall(function() return p.ControlsEnabled end)
 		panel.prevControls = (not ok) or cur ~= false
 		pcall(function() p.ControlsEnabled = false end)
@@ -3655,7 +3679,7 @@ local function panelToggle(open)
 		panel.open = false
 		-- 面板停留时间从本局时长里扣掉
 		if run and panel.openedMs then
-			local dt = Isaac.GetTime() - panel.openedMs
+			local dt = nowMs() - panel.openedMs
 			if dt > 0 then
 				run.pausedMs = (tonumber(run.pausedMs) or 0) + dt
 			end
@@ -3986,14 +4010,14 @@ mod:AddPriorityCallback(ModCallbacks.MC_POST_RENDER, PANEL_PRIORITY, function()
 		return
 	end
 	-- 记一小份耗时到 records/.f8_stat（小文件，便于确认 F8 是否还有卡顿）
-	local t0 = Isaac.GetTime()
+	local t0 = nowMs()
 	writeViewerData()
-	local t1 = Isaac.GetTime()
+	local t1 = nowMs()
 	local pipeOk = false
 	if hasOs() then
 		pipeOk = openViewer()
 	end
-	local t2 = Isaac.GetTime()
+	local t2 = nowMs()
 	pcall(function()
 		local sf = io.open(recordsFileAbs(".f8_stat"), "w")
 		if sf then
