@@ -246,6 +246,7 @@ local pushRoute         -- forward declaration: beginRun (below) calls it before
 local refreshEnabled    -- forward declaration: POST_GAME_STARTED calls it before its body
 local finalizeRun       -- forward declaration: POST_GAME_STARTED (中断) uses it before its body
 local captureSnapshot   -- forward declaration: POST_UPDATE / PRE_GAME_EXIT use it before its body
+local pendingPickups    -- forward declaration: beginRun clears pending pickup queue (holds player refs)
 local panel             -- forward declaration: finalizeRun subtracts time spent in the F7 panel
 
 -- 名字要进 TSV：制表符/换行/分隔符会把行结构撑坏，统一压平
@@ -764,6 +765,7 @@ end
 local function beginRun()
 	state.runs = state.runs or {}
 	state.streak = state.streak or 0
+	pendingPickups = {}     -- 上一局还没确认的拾取不能串到新局（条目里还存着旧 EntityPlayer 引用）
 
 	local player = Isaac.GetPlayer(0)
 	if not player then
@@ -2418,7 +2420,7 @@ end
 local PICKUP_TIMEOUT = 600   -- 帧（约 10 秒）
 local MIN_RUN_SECONDS = 10   -- 不足 10 秒的对局不记录（防长按 R 刷记录）
 
-local pendingPickups = {}
+pendingPickups = {}
 
 local function pickupAcquired(player, p)
 	if p.kind == "item" then
