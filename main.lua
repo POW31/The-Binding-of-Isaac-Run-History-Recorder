@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.34"
+local MOD_VERSION = "1.0.35"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -1808,6 +1808,17 @@ local function trinketConfig(id)
 	return nil
 end
 
+-- 原版道具固定 0..732（MOMS_RING），mod 道具在 733 之后按加载顺序连续追加，
+-- 上限取决于玩家装了多少 mod（XML 里的 id 只是 mod 本地关联用，游戏内 ID 由运行时分配，
+-- 不会顶掉/错乱原版编号）。用指数探测 + 二分找最后一个有效 id，
+-- 不调用 GetCollectibles()（旧文档说 Mac 会崩，列表元素也不可靠）。
+local VANILLA_LAST_COLLECTIBLE = 732
+
+local function collectibleExistsAt(ic, id)
+	local ok, cfg = pcall(function() return ic:GetCollectible(id) end)
+	return ok and cfg ~= nil
+end
+
 local function getValidCollectibleIds()
 	if validCollectibleIds then
 		return validCollectibleIds
@@ -1817,26 +1828,33 @@ local function getValidCollectibleIds()
 	if not okIc or not ic then
 		return list            -- 配置还没就绪：不缓存，下次再算
 	end
-	local limit = 1024
-	pcall(function()
-		local cols = ic:GetCollectibles()
-		local size = cols and tonumber(cols.Size)
-		if size then
-			limit = math.max(limit, math.floor(size) + 16)
+	local last = VANILLA_LAST_COLLECTIBLE
+	if collectibleExistsAt(ic, last + 1) then
+		local span = 64
+		while span <= 1048576 do
+			if collectibleExistsAt(ic, last + span) then
+				last = last + span
+				span = span * 2
+			else
+				break
+			end
 		end
-	end)
-	local lastValid = 0
-	local id = 1
-	while id <= limit do
-		local ok, cfg = pcall(function() return ic:GetCollectible(id) end)
-		if ok and cfg ~= nil then
+		-- mod 道具 id 连续：在 [last+1, last+span-1] 内二分找真正的最大值
+		local lo, hi = last + 1, last + span - 1
+		while lo <= hi do
+			local mid = math.floor((lo + hi) / 2)
+			if collectibleExistsAt(ic, mid) then
+				last = mid
+				lo = mid + 1
+			else
+				hi = mid - 1
+			end
+		end
+	end
+	for id = 1, last do
+		if collectibleExistsAt(ic, id) then
 			list[#list + 1] = id
-			lastValid = id
 		end
-		if id == limit and lastValid > limit - 100 and limit < 20000 then
-			limit = limit + 256     -- mod 道具占用了更靠后的 id，再探测一段
-		end
-		id = id + 1
 	end
 	validCollectibleIds = list
 	return list

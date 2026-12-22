@@ -42,8 +42,11 @@ function Isaac.DebugString(s) print("[debug] " .. tostring(s)) end
 function Isaac.GetItemConfig()
 	return {
 		GetCollectible = function(_, id)
-			-- 真实游戏：只有注册过的 id 才有配置（原版本体 1..732，其余只有 mod 注册才有）
-			if type(id) ~= "number" or id < 1 or (id > 732 and not MOD_ITEM_IDS[id]) then
+			-- 真实游戏：原版 1..732（含空洞），mod 道具从 733 起连续追加
+			if type(id) ~= "number" or id < 1 then return nil end
+			if id <= 732 then
+				if VANILLA_HOLES[id] then return nil end
+			elseif not MOD_ITEM_IDS[id] then
 				return nil
 			end
 			return { Quality = 2, Type = (ACTIVE_IDS[id] and 3) or 1, Name = "item" .. id }
@@ -51,7 +54,10 @@ function Isaac.GetItemConfig()
 		GetTrinket = function(_, id) return { Name = "trinket" .. id } end,
 	}
 end
+-- 原版空洞 id（wiki/IsaacScript：CollectibleType 不连续）
+VANILLA_HOLES = { [43]=true, [61]=true, [235]=true, [587]=true, [613]=true, [620]=true, [630]=true, [648]=true, [662]=true, [666]=true, [718]=true }
 MOD_ITEM_IDS = {}
+for i = 733, 1100 do MOD_ITEM_IDS[i] = true end   -- 模拟装了 mod：733 起连续追加正版 mod 道具
 function Isaac.GetTrinketConfig()
 	return { GetTrinket = function(_, id) return { Name = "trinket" .. id } end }
 end
@@ -90,8 +96,8 @@ local function playerObj()
 	end
 	function p:HasCollectible(id)
 		if (COLLECTIBLE_OWNED[id] or 0) > 0 then return true end
-		-- 复现真实游戏未定义行为：对不存在的 id（800~900 空洞）随机返回 true
-		if type(id) == "number" and id >= 800 and id <= 900 then return true end
+		-- 复现真实游戏未定义行为：对不存在的 id（原版空洞 43/61/666 等、未注册区 2000+）随机返回 true
+		if type(id) == "number" and (VANILLA_HOLES[id] or (id >= 2000 and id <= 2100)) then return true end
 		return false
 	end
 	function p:GetCollectibleNum(id) return COLLECTIBLE_OWNED[id] or 0 end
@@ -703,19 +709,34 @@ frames(700)
 fire("MC_POST_GAME_END", true)
 local br = newestRow(CAPTURED)
 local brItems = tostring(br[20])
-if brItems:find("道具8", 1, true) or brItems:find("道具9", 1, true) then
-	error("不存在的 id 被记成假道具：" .. brItems)
-end
-if brItems:find("850:", 1, true) or brItems:find("901:", 1, true) then
-	error("道具列表混入不存在的 id：" .. brItems)
+for _, bogus in ipairs({ 43, 61, 235, 587, 613, 620, 630, 648, 662, 666, 718 }) do
+	if brItems:find("道具" .. bogus, 1, true) or brItems:find(bogus .. ":", 1, true) then
+		error("不存在的 id(" .. bogus .. ") 被记成假道具：" .. brItems)
+	end
 end
 local fi = tostring(br[39])
 for seg in fi:gmatch("%d+") do
 	local n = tonumber(seg)
-	if n and n >= 800 and n <= 900 then error("最终持有混入不存在的 id：" .. fi) end
+	if n and VANILLA_HOLES[n] then error("最终持有混入不存在的 id：" .. fi) end
 end
 if not fi:find("122", 1, true) then error("正常持有 122 应保留：" .. fi) end
 print("不存在的道具 id 校验通过")
+
+print("== mod 道具 id 从 733 起连续，超过 1024 也能识别 ==")
+COLLECTIBLE_OWNED = { [733] = 1, [1100] = 1 }
+ACTIVE_SLOTS = {}; TRINKET_SLOTS = {}
+CHALLENGE = 0
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+frames(700)
+fire("MC_POST_GAME_END", true)
+local mr = newestRow(CAPTURED)
+local mi = tostring(mr[20])
+if not mi:find("733:item733", 1, true) then error("mod 道具 733 应被记录：" .. mi) end
+if not mi:find("1100:item1100", 1, true) then error("高编号 mod 道具 1100 应被记录：" .. mi) end
+local mf = tostring(mr[39])
+if not mf:find("733", 1, true) or not mf:find("1100", 1, true) then error("最终持有应含 mod 道具：" .. mf) end
+print("mod 道具 id 校验通过")
 
 print("== 旧记录里的假道具读档清理 ==")
 local tagLine = tostring(MODDATA_STORE):match("^(RA2\t[^\n]*\n)")
