@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.26"
+local MOD_VERSION = "1.0.27"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2955,11 +2955,12 @@ local function bridgeSpawn()
 	bridgeStarted = okPipe and handle ~= nil
 end
 
-local function openViewer()
+local function openViewer(aliveKnown)
 	if not hasOs() then
 		return
 	end
-	if bridgeAlive() then
+	if aliveKnown == nil then aliveKnown = bridgeAlive() end
+	if aliveKnown then
 		bridgeSignal()
 		return
 	end
@@ -3013,16 +3014,16 @@ local PANEL_C = {
 	win    = { 0.45, 0.86, 0.56, 1 },
 	lose   = { 0.96, 0.46, 0.44, 1 },
 	quit   = { 0.70, 0.73, 0.84, 1 },
-	panel  = { 0.075, 0.080, 0.120, 1 },
-	header = { 0.102, 0.110, 0.160, 1 },
-	card   = { 0.112, 0.120, 0.175, 1 },
-	card2  = { 0.155, 0.165, 0.235, 1 },
-	border = { 0.25, 0.27, 0.38, 1 },
-	line   = { 0.20, 0.21, 0.30, 1 },
-	q1     = { 0.42, 0.82, 0.52, 1 },   -- 1 级：绿
-	q2     = { 0.38, 0.64, 0.96, 1 },   -- 2 级：蓝
-	q3     = { 0.72, 0.50, 0.94, 1 },   -- 3 级：紫
-	q4     = { 0.98, 0.78, 0.38, 1 },   -- 4 级：金
+	panel  = { 0.048, 0.052, 0.086, 1 },
+	header = { 0.072, 0.080, 0.126, 1 },
+	card   = { 0.098, 0.108, 0.165, 1 },
+	card2  = { 0.150, 0.165, 0.245, 1 },
+	border = { 0.27, 0.29, 0.42, 1 },
+	line   = { 0.19, 0.205, 0.30, 1 },
+	q1     = { 0.28, 0.74, 0.44, 1 },   -- 1 级：绿
+	q2     = { 0.24, 0.54, 0.94, 1 },   -- 2 级：蓝
+	q3     = { 0.62, 0.38, 0.92, 1 },   -- 3 级：紫
+	q4     = { 0.97, 0.72, 0.26, 1 },   -- 4 级：金
 }
 
 -- panel_icons.anm2 帧序号（与 tools/build_panel_icons.js 保持一致）
@@ -3306,13 +3307,14 @@ local function panelDrawRow(row, x, y, maxW)
 			panelText(cx + cw - 7 - lw, y + 14, c.k, PANEL_C.muted, PANEL_SM)
 		end
 	elseif t == "route" then
+		panelCard(x, y, maxW, row.h, 4, PANEL_C.card, PANEL_C.line)
 		local lh = 16
 		for li, line in ipairs(row.lines or {}) do
-			local cx = x
-			local ly = y + (li - 1) * lh
+			local cx = x + 10
+			local ly = y + 5 + (li - 1) * lh
 			for _, tok in ipairs(line) do
 				if tok.icon then
-					panelIcon(tok.icon, cx + 1, ly + 2, tok.col or PANEL_C.gold, 1.0)
+					panelIcon(tok.icon, cx, ly + 2, tok.col or PANEL_C.gold, 1.0)
 				else
 					panelText(cx, ly, tok.s, tok.col or PANEL_C.text, PANEL_S)
 				end
@@ -3357,7 +3359,7 @@ local function panelBuildRouteRow(route, maxW)
 	end
 	pushLine()
 	if #lines == 0 then lines[1] = { { s = "无记录", w = 0, col = PANEL_C.muted } } end
-	return { t = "route", lines = lines, h = math.max(1, #lines) * 16 }
+	return { t = "route", lines = lines, h = math.max(1, #lines) * 16 + 10 }
 end
 
 -- 卡片网格拆成「每行一条」，滚动时不会因为整块放不下而整段空白
@@ -3417,7 +3419,7 @@ local function panelRowsRoute(r, maxW)
 	local route = r.route or {}
 	rows[#rows + 1] = { t = "head", s = "本局路线", h = 18 }
 	if #route > 0 then
-		rows[#rows + 1] = panelBuildRouteRow(route, maxW)
+		rows[#rows + 1] = panelBuildRouteRow(route, maxW - 20)
 	else
 		rows[#rows + 1] = { t = "text", s = "无记录", col = PANEL_C.muted, h = 16, indent = 2 }
 	end
@@ -3473,8 +3475,7 @@ local function panelRowsItems(r, maxW)
 		end
 	end
 
-	rows[#rows + 1] = { t = "text", s = "实线 最终持有 · 虚线 未持有 · 边框色 = 品质：1绿 2蓝 3紫 4金",
-		col = PANEL_C.muted, sc = PANEL_SM, h = 14 }
+	rows[#rows + 1] = { t = "text", s = "虚线 = 非最终持有", col = PANEL_C.muted, sc = PANEL_SM, h = 14 }
 	section("主动道具（" .. #actives .. "）", toCells(actives, finalActives))
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 	section("被动道具（" .. #passives .. "）", toCells(passives, finalItems))
@@ -3985,18 +3986,20 @@ mod:AddPriorityCallback(ModCallbacks.MC_POST_RENDER, PANEL_PRIORITY, function()
 	local t0 = Isaac.GetTime()
 	writeViewerData()
 	local t1 = Isaac.GetTime()
-	local alive = false
+	local alive, aliveMs = false, 0
 	if hasOs() then
 		alive = bridgeAlive()
-		openViewer()
+		local ta = Isaac.GetTime()
+		aliveMs = math.floor(ta - t1)
+		openViewer(alive)
 	end
 	local t2 = Isaac.GetTime()
 	pcall(function()
 		local sf = io.open(recordsFileAbs(".f8_stat"), "w")
 		if sf then
-			sf:write(string.format("writeMs=%d openMs=%d alive=%s at=%s",
-				math.floor(t1 - t0), math.floor(t2 - t1), tostring(alive),
-				(os.date and os.date("%H:%M:%S")) or "?"))
+			sf:write(string.format("writeMs=%d aliveMs=%d openMs=%d alive=%s at=%s epoch=%d",
+				math.floor(t1 - t0), aliveMs, math.floor(t2 - t1), tostring(alive),
+				(os.date and os.date("%H:%M:%S")) or "?", (os.time and os.time()) or 0))
 			sf:close()
 		end
 	end)

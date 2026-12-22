@@ -577,7 +577,7 @@ if not routeLog:find("本局路线", 1, true) or not routeLog:find("击败的 Bo
 end
 DRAW_LOG = {}
 local itemLog = press(Keyboard.KEY_D)
-for _, word in ipairs({ "主动道具", "被动道具", "饰品", "实线 最终持有", "虚线 未持有", "1绿 2蓝 3紫 4金" }) do
+for _, word in ipairs({ "主动道具", "被动道具", "饰品", "虚线 = 非最终持有" }) do
 	if not itemLog:find(word, 1, true) then error("道具页缺少分区：" .. word) end
 end
 -- 再按 D 回到概览（不会进入统计）

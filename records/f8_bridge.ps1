@@ -39,7 +39,7 @@ try {
                 }
                 $sw.Stop()
                 try {
-                    [System.IO.File]::WriteAllText((Join-Path $dir '.f8_trace'), ("lagMs={0} startMs={1}" -f $lag, $sw.ElapsedMilliseconds))
+                    [System.IO.File]::WriteAllText((Join-Path $dir '.f8_trace'), ("lagMs={0} startMs={1} atMs={2}" -f $lag, $sw.ElapsedMilliseconds, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
                 } catch { }
             }
         }
