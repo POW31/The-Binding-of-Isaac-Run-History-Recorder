@@ -1,55 +1,40 @@
-# RunArchive F8 bridge.
-# The mod writes records\.f8_signal when F8 is pressed; this hidden watcher opens viewer.html.
-# It writes a heartbeat to records\.f8_alive and exits by itself within ~2 seconds after the
-# game process is gone, so no background process is left behind (a leftover child process makes
-# Steam keep showing the game as "running"). Only one watcher runs per mod folder.
+# RunArchive F8 bridge (named pipe version).
+# The mod opens \\.\pipe\RunArchiveF8_<hash> and writes one byte when F8 is pressed;
+# this hidden watcher reads that byte and opens viewer.html. No files are polled, no
+# heartbeat files are touched. When the game exits, its pipe handle closes, ReadByte
+# returns -1 and the watcher exits immediately (no leftover background process).
 
 $ErrorActionPreference = 'SilentlyContinue'
-$alive = $null
 try {
     $dir = $PSScriptRoot
     if (-not $dir) { $dir = Split-Path -Parent $MyInvocation.MyCommand.Path }
-
+    $dir = $dir.TrimEnd('\')
+    $low = $dir.ToLowerInvariant()
     $h = 0
-    foreach ($ch in $dir.ToCharArray()) { $h = ($h * 31 + [int]$ch) -band 0x7fffffff }
+    foreach ($ch in $low.ToCharArray()) { $h = ($h * 31 + [int]$ch) -band 0x7fffffff }
+
     $created = $false
     $mutex = New-Object System.Threading.Mutex($true, ('Local\RunArchiveF8_' + $h), [ref]$created)
     if (-not $created) { exit 0 }
 
-    $exeName = 'isaac-ng'
-    if ([System.Diagnostics.Process]::GetProcessesByName($exeName).Length -eq 0) { exit 0 }
-
-    $sig = Join-Path $dir '.f8_signal'
-    $alive = Join-Path $dir '.f8_alive'
+    $pipeName = 'RunArchiveF8_' + $h
     $viewer = Join-Path $dir 'viewer.html'
+    $trace = Join-Path $dir '.f8_trace'
 
-    [System.IO.File]::WriteAllText($alive, [string][DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
-
-    $last = [int64]0
-    $i = 0
+    $server = New-Object System.IO.Pipes.NamedPipeServerStream($pipeName, [System.IO.Pipes.PipeDirection]::In, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::None)
+    $server.WaitForConnection()
     while ($true) {
-        if ([System.IO.File]::Exists($sig)) {
-            $t = [System.IO.File]::GetLastWriteTimeUtc($sig).Ticks
-            if ($t -ne $last) {
-                $last = $t
-                $lag = [int64](([DateTime]::UtcNow.Ticks - $t) / 10000)
-                $sw = [System.Diagnostics.Stopwatch]::StartNew()
-                if ([System.IO.File]::Exists($viewer)) {
-                    Start-Process -FilePath $viewer
-                }
-                $sw.Stop()
-                try {
-                    [System.IO.File]::WriteAllText((Join-Path $dir '.f8_trace'), ("lagMs={0} startMs={1} atMs={2}" -f $lag, $sw.ElapsedMilliseconds, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
-                } catch { }
-            }
+        $b = $server.ReadByte()
+        if ($b -lt 0) { break }
+        $at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        if ([System.IO.File]::Exists($viewer)) {
+            Start-Process -FilePath $viewer
         }
-        $i++
-        if ($i % 25 -eq 0) {
-            [System.IO.File]::WriteAllText($alive, [string][DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
-            if ([System.Diagnostics.Process]::GetProcessesByName($exeName).Length -eq 0) { break }
-            if ($i -gt 900000) { break }
-        }
-        Start-Sleep -Milliseconds 80
+        $sw.Stop()
+        try {
+            [System.IO.File]::WriteAllText($trace, ("atMs={0} startMs={1}" -f $at, $sw.ElapsedMilliseconds))
+        } catch { }
     }
+    $server.Dispose()
 } catch { }
-try { if ($alive) { [System.IO.File]::Delete($alive) } } catch { }

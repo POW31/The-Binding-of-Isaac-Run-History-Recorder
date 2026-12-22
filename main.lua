@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.27"
+local MOD_VERSION = "1.0.28"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2891,12 +2891,14 @@ end
 local viewerHandle = nil
 
 -- F8：io.popen('start ...') 每次要新起 cmd.exe（实测卡 250-600ms 还会闪黑框）。
--- 改成启动时拉起一个隐藏的 PowerShell 桥（只拉一次），F8 只写一个信号文件（约 1-2ms），
--- 桥轮询到变化后自己用 Start-Process 打开浏览器；桥在游戏进程退出后 1-2 秒内自行退出，
--- 不会留下后台进程（否则 Steam 会一直显示游戏「正在运行」）。
--- 注意：F8 成功后不在主线程里调 Isaac.DebugString 写日志，避免日志刷盘拖慢按键响应。
+-- 改成启动时拉起一个隐藏的 PowerShell 桥（只拉一次），桥监听一个本机命名管道；
+-- 按 F8 只往管道写 1 个字节（约 0.1ms，不碰磁盘，避开之前 .f8_signal/.f8_alive 文件被
+-- 轮询/安全扫描导致的数秒卡顿），桥收到字节后自己 Start-Process 打开浏览器。
+-- 管道随游戏进程结束自动关闭 → 桥读到 EOF 立即退出，不会留下后台进程（Steam 不会显示「正在运行」）。
+-- 成功路径不写任何日志，避免主线程刷盘拖慢按键响应。
 local bridgeStarted = false
 local bridgeTried = false
+local bridgePipe = nil
 
 local function recordsFileAbs(name)
 	local abs = recordsAbsDir()
@@ -2904,39 +2906,17 @@ local function recordsFileAbs(name)
 	return RECORD_DIR .. name
 end
 
-local function recordsReadSmall(name)
-	if not hasIo() then return nil end
-	local ok, out = pcall(function()
-		local f = io.open(recordsFileAbs(name), "r")
-		if not f then return nil end
-		local s = f:read("*a")
-		f:close()
-		return s
-	end)
-	if ok then return out end
-	return nil
-end
-
--- 桥每 ~2 秒写一次心跳（UTC 秒）；心跳在 8 秒内算活着
-local function bridgeAlive()
-	if not bridgeStarted then return false end
-	if not os.time then return true end
-	local s = recordsReadSmall(".f8_alive")
-	local ts = tonumber((tostring(s or ""):match("(%d+)")))
-	if not ts then return false end
-	return math.abs(os.time() - ts) <= 8
-end
-
-local function bridgeSignal()
-	if not hasIo() then return false end
-	local ok, written = pcall(function()
-		local f = io.open(recordsFileAbs(".f8_signal"), "w")
-		if not f then return false end
-		f:write(tostring(Isaac.GetTime()))
-		f:close()
-		return true
-	end)
-	return ok and written == true
+-- 与 f8_bridge.ps1 用同一套哈希：目录小写后的 h = (h*31 + 字符码) mod 2^31
+local function bridgePipeName()
+	local abs = recordsAbsDir()
+	if not abs then return nil end
+	local low = tostring(abs):gsub("/", "\\"):gsub("\\+$", ""):lower()
+	local h = 0
+	for i = 1, #low do
+		h = h * 31 + low:byte(i)
+		h = h - math.floor(h / 2147483648) * 2147483648
+	end
+	return "RunArchiveF8_" .. string.format("%d", h)
 end
 
 local function bridgeSpawn()
@@ -2944,8 +2924,6 @@ local function bridgeSpawn()
 	bridgeTried = true
 	if not (hasIo() and hasOs()) then return end
 	local script = recordsFileAbs("f8_bridge.ps1")
-	pcall(function() os.remove(recordsFileAbs(".f8_signal")) end)
-	pcall(function() os.remove(recordsFileAbs(".f8_alive")) end)
 	local cmd = 'start "" /min powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass'
 		.. ' -WindowStyle Hidden -File "' .. script .. '"'
 	local okPipe, handle = false, nil
@@ -2955,16 +2933,36 @@ local function bridgeSpawn()
 	bridgeStarted = okPipe and handle ~= nil
 end
 
-local function openViewer(aliveKnown)
+-- 写一个字节给桥；第一次会连接命名管道（桥没起来时 io.open 会立刻失败 → 返回 false）
+local function bridgeSignal()
+	if not hasIo() then return false end
+	if not bridgePipe then
+		local name = bridgePipeName()
+		if not name then return false end
+		local okO, f = pcall(io.open, "\\\\.\\pipe\\" .. name, "wb")
+		if not okO or not f then return false end
+		bridgePipe = f
+	end
+	local ok = pcall(function()
+		bridgePipe:write("1")
+		bridgePipe:flush()
+	end)
+	if not ok then
+		pcall(function() bridgePipe:close() end)
+		bridgePipe = nil
+		return false
+	end
+	return true
+end
+
+local function openViewer()
 	if not hasOs() then
-		return
+		return false
 	end
-	if aliveKnown == nil then aliveKnown = bridgeAlive() end
-	if aliveKnown then
-		bridgeSignal()
-		return
+	if bridgeSignal() then
+		return true
 	end
-	-- 兜底：桥不在（刚启动还没写心跳 / 被杀 / 没权限）时直接 start，会卡一下但能打开
+	-- 兜底：桥不在（刚启动还没监听 / 被杀 / 没权限）时直接 start，会卡一下但能打开
 	local cmd = 'start "" "' .. viewerPath() .. '"'
 	local okPipe, handle = false, nil
 	if type(io) == "table" and io.popen then
@@ -2978,6 +2976,7 @@ local function openViewer(aliveKnown)
 	else
 		pcall(function() os.execute(cmd) end)
 	end
+	return false
 end
 
 refreshEnabled = function()
@@ -3325,6 +3324,7 @@ local function panelDrawRow(row, x, y, maxW)
 end
 
 -- 路线：楼层之间用箭头图标连接，按宽度自动换行
+-- 箭头跟着下一层走：换行时箭头移到新行行首，不会出现「两层之间没箭头」
 local function panelBuildRouteRow(route, maxW)
 	local lines, cur, curW = {}, {}, 0
 	local ARROW_W = 12
@@ -3333,26 +3333,19 @@ local function panelBuildRouteRow(route, maxW)
 		cur = {}
 		curW = 0
 	end
-	local afterBreak = false
 	for i, name in ipairs(route) do
 		local s = tostring(name)
 		local nw = panelTextW(s, PANEL_S)
-		local pendingArrow = (i > 1) and (not afterBreak)
-		if pendingArrow then
-			if curW > 0 and curW + 4 + ARROW_W > maxW then
+		if i > 1 then
+			-- 当前行放不下「空隙 + 箭头 + 空隙 + 这一层名字」→ 换行，箭头带到新行
+			if curW > 0 and curW + ARROW_W + 4 + nw > maxW then
 				pushLine()
-				pendingArrow = false
 			end
-			if pendingArrow then
-				cur[#cur + 1] = { icon = PANEL_ICON.arrowR, w = ARROW_W, col = PANEL_C.gold }
-				curW = curW + ARROW_W + 4
-			end
+			cur[#cur + 1] = { icon = PANEL_ICON.arrowR, w = ARROW_W, col = PANEL_C.gold }
+			curW = curW + ARROW_W + 4
 		end
 		if curW > 0 and curW + nw > maxW then
 			pushLine()
-			afterBreak = true
-		else
-			afterBreak = false
 		end
 		cur[#cur + 1] = { s = s, w = nw, col = PANEL_C.text }
 		curW = curW + nw + 4
@@ -3982,23 +3975,20 @@ mod:AddPriorityCallback(ModCallbacks.MC_POST_RENDER, PANEL_PRIORITY, function()
 		Isaac.DebugString("[RunArchive] no file access. Launch with --luadebug, or double-click records\\export.bat")
 		return
 	end
-	-- 记一小份耗时到 records/.f8_stat（不写 Documents 下的 log.txt，避免刷盘拖慢）
+	-- 记一小份耗时到 records/.f8_stat（小文件，便于确认 F8 是否还有卡顿）
 	local t0 = Isaac.GetTime()
 	writeViewerData()
 	local t1 = Isaac.GetTime()
-	local alive, aliveMs = false, 0
+	local pipeOk = false
 	if hasOs() then
-		alive = bridgeAlive()
-		local ta = Isaac.GetTime()
-		aliveMs = math.floor(ta - t1)
-		openViewer(alive)
+		pipeOk = openViewer()
 	end
 	local t2 = Isaac.GetTime()
 	pcall(function()
 		local sf = io.open(recordsFileAbs(".f8_stat"), "w")
 		if sf then
-			sf:write(string.format("writeMs=%d aliveMs=%d openMs=%d alive=%s at=%s epoch=%d",
-				math.floor(t1 - t0), aliveMs, math.floor(t2 - t1), tostring(alive),
+			sf:write(string.format("writeMs=%d openMs=%d pipe=%s at=%s epoch=%d",
+				math.floor(t1 - t0), math.floor(t2 - t1), tostring(pipeOk),
 				(os.date and os.date("%H:%M:%S")) or "?", (os.time and os.time()) or 0))
 			sf:close()
 		end

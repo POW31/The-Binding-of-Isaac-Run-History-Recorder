@@ -2,8 +2,6 @@
 records/runs.tsv
 records/records.js
 records/config.txt
-records/.f8_signal
-records/.f8_alive
 records/.f8_stat
 records/.f8_trace
 
