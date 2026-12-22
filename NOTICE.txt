@@ -8,3 +8,7 @@
 
 OFL-1.1 允许免费使用与再分发（包括商业用途），要求保留本声明与许可信息。
 如需公开发布本模组，请一并附上 OFL-1.1 许可全文。
+
+面板图标与角色头像（resources/gfx/ui/panel_icons.png / panel_icons.anm2）
+取自《The Binding of Isaac: Repentance+》游戏本体 UI 素材（hudstats2 / hudpickups / 角色选择头像），
+仅做裁切拼合，供本模组的局内面板显示使用；版权归游戏原作者所有。

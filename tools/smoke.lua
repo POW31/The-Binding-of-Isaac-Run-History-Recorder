@@ -145,7 +145,7 @@ PlayerType = setmetatable({}, { __index = function(_, k) return 999 end })
 PickupVariant = { PICKUP_COLLECTIBLE = 100, PICKUP_TRINKET = 350 }
 RoomType = { ROOM_DEFAULT = 1, ROOM_BOSS = 5, ROOM_SACRIFICE = 13, ROOM_DEVIL = 14 }
 PlayerForm = { PLAYERFORM_BABY = 7 }
-Keyboard = { KEY_F8 = 1, KEY_B = 2, KEY_UP = 3, KEY_DOWN = 4, KEY_LEFT = 5, KEY_RIGHT = 6, KEY_ESCAPE = 7, KEY_F7 = 8, KEY_TAB = 9 }
+Keyboard = { KEY_F8 = 1, KEY_B = 2, KEY_UP = 3, KEY_DOWN = 4, KEY_LEFT = 5, KEY_RIGHT = 6, KEY_ESCAPE = 7, KEY_F7 = 8, KEY_TAB = 9, KEY_A = 65, KEY_D = 68, KEY_W = 87, KEY_S = 83 }
 TRIGGERED = {}
 Input = { IsButtonTriggered = function(key) return TRIGGERED[key] == true end }
 
@@ -159,7 +159,13 @@ function Font()
 	function f:Load(path) self._loaded = true; self.path = path end
 	function f:IsLoaded() return self._loaded end
 	function f:GetLineHeight() return 14 end
-	function f:GetStringWidthUTF8(str) return #tostring(str) * 6 end
+	function f:GetStringWidthUTF8(str)
+		local w = 0
+		for ch in tostring(str):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+			if #ch >= 3 then w = w + 12 else w = w + 6 end
+		end
+		return w
+	end
 	function f:DrawStringScaledUTF8(str, x, y, sx, sy, col, box, center)
 		DRAW_LOG[#DRAW_LOG + 1] = tostring(str)
 	end
@@ -170,6 +176,7 @@ function Sprite()
 	local sp = {}
 	function sp:Load(path, fromMod) self.path = path end
 	function sp:Play(name) self.playing = name end
+	function sp:SetFrame(anim, layer, idx) self.frame = idx end
 	function sp:Render(pos) end
 	return sp
 end
@@ -544,25 +551,69 @@ if HUD_VISIBLE ~= false then error("打开面板应隐藏 HUD") end
 local log = table.concat(DRAW_LOG, "|")
 if not log:find("对局档案", 1, true) then error("面板标题没渲染：" .. log:sub(1, 160)) end
 if not log:find("RUN ARCHIVE", 1, true) then error("面板副标没渲染") end
-if not log:find("概览", 1, true) then error("面板缺少栏目页签") end
+for _, word in ipairs({ "概览", "路线", "道具", "统计", "伤害", "射速", "种子", "时长", "A / D 切栏目" }) do
+	if not log:find(word, 1, true) then error("概览页缺少内容：" .. word) end
+end
+if log:find("击败 Boss", 1, true) or log:find("颗", 1, true) then
+	error("概览页不该再用「多少颗心 / 击败 Boss N 个」这类文字：" .. log:sub(1, 220))
+end
 if not log:find("1 / ", 1, true) then error("面板缺少当前对局编号") end
-if not log:find("伤害", 1, true) or not log:find("射速", 1, true) then error("概览页缺少面板卡片") end
 
--- Tab 切四个栏目
-local seen = {}
-for _ = 1, 4 do
+-- A / D 切栏目
+DRAW_LOG = {}
+TRIGGERED[Keyboard.KEY_D] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+local routeLog = table.concat(DRAW_LOG, "|")
+if not routeLog:find("本局路线", 1, true) or not routeLog:find("击败的 Boss", 1, true) then
+	error("按 D 应切到路线页：" .. routeLog:sub(1, 160))
+end
+DRAW_LOG = {}
+TRIGGERED[Keyboard.KEY_D] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+local itemLog = table.concat(DRAW_LOG, "|")
+for _, word in ipairs({ "主动道具", "被动道具", "饰品", "最终持有" }) do
+	if not itemLog:find(word, 1, true) then error("道具页缺少分区：" .. word) end
+end
+DRAW_LOG = {}
+TRIGGERED[Keyboard.KEY_D] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+local statsLog = table.concat(DRAW_LOG, "|")
+for _, word in ipairs({ "总对局", "当前连胜", "角色使用次数", "终局 Boss 击败次数" }) do
+	if not statsLog:find(word, 1, true) then error("统计页缺少内容：" .. word) end
+end
+-- 下面几行要滚动后才看得到
+local scrolled = statsLog
+for _ = 1, 16 do
 	DRAW_LOG = {}
+	TRIGGERED[Keyboard.KEY_S] = true
 	fire("MC_POST_RENDER")
-	seen[table.concat(DRAW_LOG, "|")] = true
-	TRIGGERED[Keyboard.KEY_TAB] = true
+	TRIGGERED = {}
+	scrolled = scrolled .. "|" .. table.concat(DRAW_LOG, "|")
+end
+for _, word in ipairs({ "最高记录", "最快通关", "四级道具" }) do
+	if not scrolled:find(word, 1, true) then error("统计页滚动后缺少内容：" .. word) end
+end
+-- 滚到底后 W 应能往回滚
+DRAW_LOG = {}
+fire("MC_POST_RENDER")
+local bottomLog = table.concat(DRAW_LOG, "|")
+DRAW_LOG = {}
+TRIGGERED[Keyboard.KEY_W] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+if table.concat(DRAW_LOG, "|") == bottomLog then error("按 W 应能往回滚") end
+-- A 回退：统计 → 道具 → 路线 → 概览
+for _ = 1, 3 do
+	TRIGGERED[Keyboard.KEY_A] = true
 	fire("MC_POST_RENDER")
 	TRIGGERED = {}
 end
-local all = ""
-for txt in pairs(seen) do all = all .. txt .. "\n" end
-for _, word in ipairs({ "路线 / Boss", "道具", "统计", "最高记录", "最快通关", "角色使用次数", "终局 Boss 击败次数" }) do
-	if not all:find(word, 1, true) then error("面板缺少内容：" .. word) end
-end
+DRAW_LOG = {}
+fire("MC_POST_RENDER")
+if not table.concat(DRAW_LOG, "|"):find("伤害", 1, true) then error("按 A 应能回到概览页") end
 
 -- ← → 换局
 DRAW_LOG = {}
@@ -587,4 +638,26 @@ TRIGGERED = {}
 if PLAYER.ControlsEnabled ~= false then error("应能再次打开面板") end
 fire("MC_POST_NEW_LEVEL", 2, 1)
 if PLAYER.ControlsEnabled ~= true then error("切层后应自动关闭面板并恢复操作") end
+
+-- 面板打开期间不计入本局时长
+print("== 面板计时 ==")
+TRIGGERED = {}
+PAUSED = false
+PLAYER.ControlsEnabled = true
+fire("MC_POST_GAME_STARTED", false)
+frames(800)                       -- 12.8s
+TRIGGERED[Keyboard.KEY_F7] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+if PLAYER.ControlsEnabled ~= false then error("应能打开面板") end
+for _ = 1, 200 do fakeTime = fakeTime + 16 end   -- 面板里停留 3.2s
+TRIGGERED[Keyboard.KEY_F7] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+fire("MC_POST_GAME_END", false)
+local pr = newestRow(CAPTURED)
+local dur = tonumber(pr[24]) or -1
+if dur ~= 12 and dur ~= 13 then
+	error("面板停留时间应从时长里扣掉（期望约 12s，实际 " .. tostring(dur) .. "s）")
+end
 print("局内查看面板 校验通过")
