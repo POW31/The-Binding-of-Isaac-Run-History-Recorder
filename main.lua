@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.23"
+local MOD_VERSION = "1.0.24"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2983,11 +2983,11 @@ end
 -- ==================== 局内查看面板（F7） ====================
 -- 只读 state.runs 里已结算的对局：不采集进行中的数据、不算实时统计。
 -- 打开期间禁用角色操作并隐藏原版 HUD，同时把面板停留时间从「本局时长」里扣掉（记录不涨时间）。
--- F7 打开/关闭；A/D 切栏目；W/S 滚动；← → 或点击右上箭头换对局；Esc 关闭。
-local PANEL_TABS = { "概览", "路线", "道具", "统计" }
+-- F7 打开/关闭；A/D 切栏目（概览/路线/道具）；Tab 切到独立的「统计」界面；W/S 滚动；← → 或点右上角箭头换对局；Esc 关闭。
+local PANEL_TABS = { "概览", "路线", "道具" }
 local PANEL_S = 1.0          -- 正文（12px 整数缩放，清晰）
 local PANEL_SM = 0.75        -- 次要说明（9px）
-local PANEL_LINE = 15        -- 正文行高
+local PANEL_LINE = 15        -- 文本行高
 
 local PANEL_C = {
 	text   = { 0.93, 0.94, 0.97, 1 },
@@ -3008,9 +3008,9 @@ local PANEL_C = {
 -- panel_icons.anm2 帧序号（与 tools/build_panel_icons.js 保持一致）
 local PANEL_ICON = {
 	damage = 0, tears = 1, range = 2, shotspeed = 3, speed = 4, luck = 5,
-	heart = 6, coin = 7, bomb = 8, key = 9, arrowL = 10, arrowR = 11,
+	coin = 6, bomb = 7, key = 8, arrowL = 9, arrowR = 10,
 }
-local PANEL_HEAD_BASE = 12      -- 12..28 普通角色，29..45 堕化角色
+local PANEL_HEAD_BASE = 11      -- 11..27 普通角色，28..44 堕化角色
 local PANEL_HEAD_COUNT = 17
 -- charId -> 头像下标（0..16）。普通与堕化共用同一套下标，堕化角色额外 +17。
 local PANEL_HEAD = {
@@ -3022,9 +3022,9 @@ local PANEL_HEAD = {
 	[36] = 15, [37] = 16, [38] = 8, [39] = 16, [40] = 14,
 }
 
-panel = { open = false, sel = 1, page = 0, scroll = 0, maxScroll = 0, openedMs = nil,
-	prevControls = true, hudWasVisible = nil, font = nil, white = nil, icons = nil,
-	clickL = nil, clickR = nil }
+panel = { open = false, sel = 1, page = 0, stats = false, scroll = 0, maxScroll = 0,
+	openedMs = nil, prevControls = true, hudWasVisible = nil, font = nil, white = nil,
+	icons = nil, clickL = nil, clickR = nil, contentW = 0 }
 
 do
 	local ok, err = pcall(function()
@@ -3057,12 +3057,37 @@ end
 
 local function panelRect(x, y, w, h, col)
 	if not panel.white then return end
+	if w <= 0 or h <= 0 then return end
 	panel.white.Color = Color(col[1], col[2], col[3], col[4] or 1)
 	panel.white.Scale = Vector(w / 4, h / 4)
 	panel.white:Render(Vector(x + w / 2, y + h / 2))
 end
 
--- 画一个图标（素材自带颜色）；scale 为倍数，位置是左上角
+-- 像素风圆角矩形：上下各 r 层阶梯，中间实心
+local function panelRound(x, y, w, h, r, col)
+	if not r or r < 1 or w < r * 2 + 1 or h < r * 2 + 1 then
+		panelRect(x, y, w, h, col)
+		return
+	end
+	for i = 0, r - 1 do
+		local inset = r - i
+		panelRect(x + inset, y + i, w - inset * 2, 1, col)
+		panelRect(x + inset, y + h - 1 - i, w - inset * 2, 1, col)
+	end
+	panelRect(x, y + r, w, h - r * 2, col)
+end
+
+-- 带 1px 圆角描边的卡片
+local function panelCard(x, y, w, h, r, fill, border)
+	if border then
+		panelRound(x, y, w, h, r, border)
+		panelRound(x + 1, y + 1, w - 2, h - 2, math.max(1, r - 1), fill)
+	else
+		panelRound(x, y, w, h, r, fill)
+	end
+end
+
+-- 画一个图标；col 为空保持素材原色
 local function panelIcon(idx, x, y, col, scale)
 	if not panel.icons or not idx then return end
 	scale = scale or 1
@@ -3070,7 +3095,13 @@ local function panelIcon(idx, x, y, col, scale)
 		-- 引擎只支持 SetFrame(frame) / SetFrame(anim, frame)，没有三参数重载
 		panel.icons:SetFrame("idle", idx)
 		panel.icons.Scale = Vector(scale, scale)
+		if col then
+			panel.icons.Color = Color(col[1], col[2], col[3], col[4] or 1)
+		else
+			panel.icons.Color = Color(1, 1, 1, 1)
+		end
 		panel.icons:Render(Vector(x, y))
+		panel.icons.Color = Color(1, 1, 1, 1)
 	end)
 end
 
@@ -3101,39 +3132,31 @@ local function panelChars(s)
 	return out
 end
 
-local function panelWrap(text, maxW, scale)
-	local lines, cur = {}, ""
-	for _, ch in ipairs(panelChars(text)) do
-		if ch == "\n" then
-			lines[#lines + 1] = cur
-			cur = ""
-		else
-			local try = cur .. ch
-			if cur ~= "" and panelTextW(try, scale) > maxW then
-				lines[#lines + 1] = cur
-				cur = ch
-			else
-				cur = try
-			end
-		end
+-- 超宽文字截断加省略号（卡片里用）
+local function panelFit(text, maxW, scale)
+	text = tostring(text or "")
+	if panelTextW(text, scale) <= maxW then return text end
+	local chars = panelChars(text)
+	while #chars > 0 and panelTextW(table.concat(chars) .. "…", scale) > maxW do
+		chars[#chars] = nil
 	end
-	if cur ~= "" or #lines == 0 then lines[#lines + 1] = cur end
-	return lines
+	return table.concat(chars) .. "…"
 end
 
+-- 「12月22日第3局」（不写「今日」）
 local function panelDayText(r)
 	local raw = r.date or ""
 	if raw == "" then raw = tostring(r.time or ""):sub(1, 8) end
 	local _, m, d = tostring(raw):match("^(%d%d%d%d)(%d%d)(%d%d)$")
 	local clock = tostring(r.time or ""):match("^%d+-(%d%d:%d%d)") or ""
-	local parts = {}
-	if m then parts[#parts + 1] = tonumber(m) .. "月" .. tonumber(d) .. "日" end
-	if (tonumber(r.day) or 0) > 0 then
-		parts[#parts + 1] = "今日第" .. tostring(r.day) .. "局"
-	elseif clock ~= "" then
-		parts[#parts + 1] = clock
+	local dayNum = tonumber(r.day) or 0
+	if m then
+		local base = tonumber(m) .. "月" .. tonumber(d) .. "日"
+		if dayNum > 0 then return base .. "第" .. dayNum .. "局" end
+		if clock ~= "" then return base .. " " .. clock end
+		return base
 	end
-	return table.concat(parts, " ")
+	return clock
 end
 
 local function panelDur(sec)
@@ -3175,68 +3198,200 @@ local function panelHeadFrame(charId)
 	return PANEL_HEAD_BASE + idx
 end
 
--- 把一组文本行画进内容区（超出可滚动），并在右侧画滚动条
-local function panelDrawLines(lines, rx, contentY, contentH, lineH)
-	lineH = lineH or PANEL_LINE
-	local visible = math.max(1, math.floor(contentH / lineH))
-	local total = #lines
-	local maxScroll = math.max(0, total - visible)
+-- ==================== 行渲染（可滚动） ====================
+-- 行类型：
+--   head  标题行
+--   text  普通文字
+--   kv    左标签 + 右对齐值（可选底部分割线）
+--   cards 网格卡片（每行 cols 个）
+--   route 路线（楼层名 + 箭头图标，自动换行）
+--   statcards 大数字卡片行
+
+local function panelDrawCell(c, x, y, w, h)
+	panelCard(x, y, w, h, 3, c.fill or PANEL_C.card, PANEL_C.line)
+	local rightPad = c.mark and 14 or 7
+	local maxTextW = w - 7 - rightPad
+	local label = panelFit(c.label, maxTextW, PANEL_S)
+	local ty = y + math.floor((h - 12) / 2) + 1
+	panelText(x + 7, ty, label, c.col or PANEL_C.text, PANEL_S)
+	if c.mark then
+		panelText(x + w - 13, ty, "◆", PANEL_C.gold, PANEL_S)
+	end
+end
+
+local function panelDrawRow(row, x, y, maxW)
+	local t = row.t
+	if t == "text" then
+		panelText(x + (row.indent or 0), y, row.s, row.col or PANEL_C.text, row.sc or PANEL_S)
+	elseif t == "head" then
+		panelText(x, y + 2, row.s, PANEL_C.gold, PANEL_S)
+	elseif t == "kv" then
+		local lx = x + (row.indent or 0)
+		panelText(lx, y, row.label, row.labelCol or PANEL_C.dim, row.sc or PANEL_S)
+		if row.value and row.value ~= "" then
+			local vsc = row.vsc or PANEL_S
+			local vw = panelTextW(row.value, vsc)
+			panelText(x + maxW - vw, y + math.floor(((row.sc or PANEL_S) - vsc) * 6), row.value,
+				row.valueCol or PANEL_C.text, vsc)
+		end
+		if row.line then
+			panelRect(lx, y + row.h - 2, maxW - (row.indent or 0), 1, PANEL_C.line)
+		end
+	elseif t == "cards" then
+		local cols = row.cols or 3
+		local gap = row.gap or 6
+		local ch = row.ch or 18
+		local cw = math.floor((maxW - gap * (cols - 1)) / cols)
+		for i, c in ipairs(row.cells) do
+			local col = (i - 1) % cols
+			local rw = math.floor((i - 1) / cols)
+			panelDrawCell(c, x + col * (cw + gap), y + rw * (ch + gap), cw, ch)
+		end
+	elseif t == "statcards" then
+		local gap = 6
+		local n = #row.cells
+		local cw = math.floor((maxW - gap * (n - 1)) / n)
+		local h = row.h or 38
+		for i, c in ipairs(row.cells) do
+			local cx = x + (i - 1) * (cw + gap)
+			panelCard(cx, y, cw, h, 3, PANEL_C.card, PANEL_C.line)
+			panelText(cx + 8, y + 8, tostring(c.v), c.col or PANEL_C.gold, 1.25)
+			local lw = panelTextW(c.k, PANEL_SM)
+			panelText(cx + cw - 7 - lw, y + 13, c.k, PANEL_C.muted, PANEL_SM)
+		end
+	elseif t == "route" then
+		local lh = 16
+		for li, line in ipairs(row.lines or {}) do
+			local cx = x
+			local ly = y + (li - 1) * lh
+			for _, tok in ipairs(line) do
+				if tok.icon then
+					panelIcon(tok.icon, cx + 1, ly + 2, tok.col or PANEL_C.gold, 1.0)
+				else
+					panelText(cx, ly, tok.s, tok.col or PANEL_C.text, PANEL_S)
+				end
+				cx = cx + tok.w + 4
+			end
+		end
+	end
+end
+
+-- 路线：楼层之间用箭头图标连接，按宽度自动换行
+local function panelBuildRouteRow(route, maxW)
+	local lines, cur, curW = {}, {}, 0
+	local ARROW_W = 12
+	local function pushLine()
+		if #cur > 0 then lines[#lines + 1] = cur end
+		cur = {}
+		curW = 0
+	end
+	local afterBreak = false
+	for i, name in ipairs(route) do
+		local s = tostring(name)
+		local nw = panelTextW(s, PANEL_S)
+		local pendingArrow = (i > 1) and (not afterBreak)
+		if pendingArrow then
+			if curW > 0 and curW + 4 + ARROW_W > maxW then
+				pushLine()
+				pendingArrow = false
+			end
+			if pendingArrow then
+				cur[#cur + 1] = { icon = PANEL_ICON.arrowR, w = ARROW_W, col = PANEL_C.gold }
+				curW = curW + ARROW_W + 4
+			end
+		end
+		if curW > 0 and curW + nw > maxW then
+			pushLine()
+			afterBreak = true
+		else
+			afterBreak = false
+		end
+		cur[#cur + 1] = { s = s, w = nw, col = PANEL_C.text }
+		curW = curW + nw + 4
+	end
+	pushLine()
+	if #lines == 0 then lines[1] = { { s = "无记录", w = 0, col = PANEL_C.muted } } end
+	return { t = "route", lines = lines, h = math.max(1, #lines) * 16 }
+end
+
+-- 卡片网格拆成「每行一条」，滚动时不会因为整块放不下而整段空白
+local function appendCards(rows, cells, cols, gap, ch)
+	cols = cols or 3
+	gap = gap or 6
+	ch = ch or 18
+	if #cells == 0 then return end
+	local i = 1
+	while i <= #cells do
+		local line = {}
+		for j = 1, cols do
+			local c = cells[i + j - 1]
+			if c then line[#line + 1] = c end
+		end
+		rows[#rows + 1] = { t = "cards", cells = line, cols = cols, gap = gap, ch = ch, h = ch + 4 }
+		i = i + cols
+	end
+end
+
+local function panelDrawRows(rows, x, y, contentH, maxW)
+	local total = 0
+	for _, row in ipairs(rows) do total = total + row.h end
+	local maxScroll = 0
+	if total > contentH then
+		local acc = 0
+		for i = 1, #rows do
+			acc = acc + rows[i].h
+			if total - acc <= contentH then maxScroll = i; break end
+		end
+	end
 	if panel.scroll > maxScroll then panel.scroll = maxScroll end
 	if panel.scroll < 0 then panel.scroll = 0 end
 	panel.maxScroll = maxScroll
-	for i = 1, visible do
-		local it = lines[panel.scroll + i]
-		if not it then break end
-		if it[1] ~= "" then
-			local sc = it[3] or PANEL_S
-			local ty = contentY + (i - 1) * lineH
-			panelText(rx, ty + math.floor((PANEL_S - sc) * 6), it[1], it[2] or PANEL_C.text, sc)
-		end
+
+	local cy = y
+	for i = panel.scroll + 1, #rows do
+		local row = rows[i]
+		if cy + row.h > y + contentH + 0.5 then break end
+		panelDrawRow(row, x, cy, maxW)
+		cy = cy + row.h
 	end
+
 	if maxScroll > 0 then
-		local trackX = rx + panel.contentW + 4
-		local trackH = contentH
-		panelRect(trackX, contentY, 3, trackH, PANEL_C.line)
-		local thumbH = math.max(18, math.floor(trackH * visible / total))
-		local thumbY = contentY
-		if maxScroll > 0 then
-			thumbY = contentY + math.floor((trackH - thumbH) * panel.scroll / maxScroll)
-		end
-		panelRect(trackX, thumbY, 3, thumbH, PANEL_C.accent or PANEL_C.gold)
+		local trackX = x + maxW + 7
+		panelRound(trackX, y, 3, contentH, 1, PANEL_C.line)
+		local thumbH = math.max(18, math.floor(contentH * contentH / total))
+		local span = contentH - thumbH
+		local ratio = panel.scroll / maxScroll
+		panelRound(trackX, y + math.floor(span * ratio), 3, thumbH, 1, PANEL_C.gold)
 	end
 end
 
-local function panelLinesRoute(r, maxW)
-	local lines = {}
-	local function add(text, col) lines[#lines + 1] = { text, col or PANEL_C.text } end
-	local function wrap(text, col)
-		for _, seg in ipairs(panelWrap(text, maxW, PANEL_S)) do add(seg, col) end
-	end
-	add("本局路线", PANEL_C.gold)
+-- ==================== 各页内容行 ====================
+local function panelRowsRoute(r, maxW)
+	local rows = {}
 	local route = r.route or {}
-	if #route == 0 then add("无记录", PANEL_C.muted) else wrap(table.concat(route, "  ›  "), PANEL_C.text) end
-	add("")
+	rows[#rows + 1] = { t = "head", s = "本局路线", h = 18 }
+	if #route > 0 then
+		rows[#rows + 1] = panelBuildRouteRow(route, maxW)
+	else
+		rows[#rows + 1] = { t = "text", s = "无记录", col = PANEL_C.muted, h = 16, indent = 2 }
+	end
+	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 	local bosses = r.bosses or {}
-	add("击败的 Boss（" .. #bosses .. "）", PANEL_C.gold)
+	rows[#rows + 1] = { t = "head", s = "击败的 Boss（" .. #bosses .. "）", h = 20 }
 	if #bosses == 0 then
-		add("无", PANEL_C.muted)
+		rows[#rows + 1] = { t = "text", s = "无", col = PANEL_C.muted, h = 15, indent = 2 }
 	else
 		for _, b in ipairs(bosses) do
 			local name, sec = panelBossParts(b)
-			local text = "· " .. name
-			if sec > 0 then text = text .. "    " .. panelDur(sec) end
-			wrap(text, PANEL_C.text)
+			rows[#rows + 1] = { t = "kv", label = "· " .. name,
+				value = sec > 0 and panelDur(sec) or "", valueCol = PANEL_C.dim, h = 15 }
 		end
 	end
-	return lines
+	return rows
 end
 
-local function panelLinesItems(r, maxW)
-	local lines = {}
-	local function add(text, col) lines[#lines + 1] = { text, col or PANEL_C.text } end
-	local function wrap(text, col)
-		for _, seg in ipairs(panelWrap(text, maxW, PANEL_S)) do add(seg, col) end
-	end
+local function panelRowsItems(r, maxW)
+	local rows = {}
 	local finalItems = panelIdSet(r.finalItems)
 	local finalActives = panelIdSet(r.finalActives)
 	local finalTrinkets = panelIdSet(r.finalTrinkets)
@@ -3249,58 +3404,63 @@ local function panelLinesItems(r, maxW)
 			passives[#passives + 1] = it
 		end
 	end
-	local function label(it, marks, mark)
-		local name = tostring(it.name or ("#" .. tostring(it.id)))
-		local cnt = tonumber(it.count or 1) or 1
-		if cnt > 1 then name = name .. "×" .. cnt end
-		if marks[tonumber(it.id) or -1] then name = name .. mark end
-		return name
+	local function toCells(list, marks)
+		local cells = {}
+		for _, it in ipairs(list) do
+			local name = tostring(it.name or ("#" .. tostring(it.id)))
+			local cnt = tonumber(it.count or 1) or 1
+			if cnt > 1 then name = name .. " ×" .. cnt end
+			cells[#cells + 1] = { label = name, mark = marks[tonumber(it.id) or -1] == true }
+		end
+		return cells
 	end
-	local function section(title, list, marks, mark)
-		add(title, PANEL_C.gold)
-		if #list == 0 then
-			add("  无", PANEL_C.muted)
+	local function section(title, cells)
+		rows[#rows + 1] = { t = "head", s = title, h = 20 }
+		if #cells == 0 then
+			rows[#rows + 1] = { t = "text", s = "无", col = PANEL_C.muted, h = 16, indent = 2 }
 		else
-			local parts = {}
-			for _, it in ipairs(list) do parts[#parts + 1] = label(it, marks, mark) end
-			wrap(table.concat(parts, "  ·  "), PANEL_C.text)
+			appendCards(rows, cells, 3, 6, 18)
 		end
 	end
 
-	-- 图例只写一次，各分区标题不再重复
-	lines[#lines + 1] = { "◆ 最终持有（饰品为 ◇）", PANEL_C.muted, PANEL_SM }
-	section("主动道具（" .. #actives .. "）", actives, finalActives, "◆")
-	add("")
-	section("被动道具（" .. #passives .. "）", passives, finalItems, "◆")
-	add("")
-	local trinkets = r.trinkets or {}
-	add("饰品（" .. #trinkets .. "）", PANEL_C.gold)
-	if #trinkets == 0 then
-		add("  无", PANEL_C.muted)
-	else
-		local parts = {}
-		for _, t in ipairs(trinkets) do
-			local name = tostring(t.name or ("#" .. tostring(t.id)))
-			if finalTrinkets[tonumber(t.id) or -1] then name = name .. "◇" end
-			parts[#parts + 1] = name
-		end
-		wrap(table.concat(parts, "  ·  "), PANEL_C.text)
+	rows[#rows + 1] = { t = "text", s = "◆ 表示结算时仍持有", col = PANEL_C.muted, sc = PANEL_SM, h = 14 }
+	section("主动道具（" .. #actives .. "）", toCells(actives, finalActives))
+	rows[#rows + 1] = { t = "text", s = "", h = 8 }
+	section("被动道具（" .. #passives .. "）", toCells(passives, finalItems))
+	rows[#rows + 1] = { t = "text", s = "", h = 8 }
+
+	local trinketCells = {}
+	for _, t in ipairs(r.trinkets or {}) do
+		local name = tostring(t.name or ("#" .. tostring(t.id)))
+		trinketCells[#trinketCells + 1] = { label = name, mark = finalTrinkets[tonumber(t.id) or -1] == true }
 	end
-	return lines
+	section("饰品（" .. #trinketCells .. "）", trinketCells)
+	return rows
 end
 
 local panelEndBosses = { "祸兽", "精神错乱", "超级撒但", "羔羊", "???", "究极贪婪", "究极大贪婪" }
 local panelEndAlias = { ["野兽"] = "祸兽", ["超级撒旦"] = "超级撒但" }
 
-local function panelLinesStats(runs, maxW)
-	local lines = {}
-	local function add(text, col) lines[#lines + 1] = { text, col or PANEL_C.text } end
-	local function wrap(text, col)
-		for _, seg in ipairs(panelWrap(text, maxW, PANEL_S)) do add(seg, col) end
+local function panelRowsStats(runs, maxW)
+	local rows = {}
+	local win, lose, quit = 0, 0, 0
+	for _, r in ipairs(runs) do
+		if r.result == "胜利" then win = win + 1
+		elseif r.result == "失败" then lose = lose + 1
+		elseif r.result == "中断" then quit = quit + 1 end
 	end
-	add("当前连胜  " .. tostring(state.streak or 0), PANEL_C.text)
 
-	-- 角色使用次数（最多列前 6 个）
+	-- 顶部五张数字卡片（总对局 / 胜利 / 失败 / 中断 / 当前连胜）
+	rows[#rows + 1] = { t = "statcards", h = 38, cells = {
+		{ k = "总对局", v = #runs, col = PANEL_C.gold },
+		{ k = "胜利", v = win, col = PANEL_C.win },
+		{ k = "失败", v = lose, col = PANEL_C.lose },
+		{ k = "中断", v = quit, col = PANEL_C.quit },
+		{ k = "当前连胜", v = state.streak or 0, col = PANEL_C.gold },
+	} }
+	rows[#rows + 1] = { t = "text", s = "", h = 10 }
+
+	-- 角色使用次数：卡片网格
 	local chars, order = {}, {}
 	for _, r in ipairs(runs) do
 		local name = tostring(r.char or "?")
@@ -3314,20 +3474,19 @@ local function panelLinesStats(runs, maxW)
 		if chars[a] ~= chars[b] then return chars[a] > chars[b] end
 		return a < b
 	end)
-	add("")
-	add("角色使用次数", PANEL_C.gold)
+	rows[#rows + 1] = { t = "head", s = "角色使用次数", h = 20 }
 	if #order == 0 then
-		add("—", PANEL_C.muted)
+		rows[#rows + 1] = { t = "text", s = "无", col = PANEL_C.muted, h = 16, indent = 2 }
 	else
-		local parts = {}
-		for i = 1, math.min(#order, 6) do
-			parts[#parts + 1] = order[i] .. "×" .. chars[order[i]]
+		local cells = {}
+		for _, name in ipairs(order) do
+			cells[#cells + 1] = { label = name .. " ×" .. chars[name] }
 		end
-		if #order > 6 then parts[#parts + 1] = "等 " .. #order .. " 个角色" end
-		wrap(table.concat(parts, "   "), PANEL_C.text)
+		appendCards(rows, cells, 3, 6, 18)
 	end
+	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 
-	-- 终局 Boss 击败次数
+	-- 终局 Boss 击败次数：卡片网格
 	local kills = {}
 	for _, n in ipairs(panelEndBosses) do kills[n] = 0 end
 	for _, r in ipairs(runs) do
@@ -3344,22 +3503,23 @@ local function panelLinesStats(runs, maxW)
 			end
 		end
 	end
-	add("")
-	add("终局 Boss 击败次数", PANEL_C.gold)
-	local bparts = {}
-	for _, n in ipairs(panelEndBosses) do bparts[#bparts + 1] = n .. "×" .. kills[n] end
-	wrap(table.concat(bparts, "   "), PANEL_C.text)
+	rows[#rows + 1] = { t = "head", s = "终局 Boss 击败次数", h = 20 }
+	local bossCells = {}
+	for _, n in ipairs(panelEndBosses) do
+		bossCells[#bossCells + 1] = { label = n .. " ×" .. kills[n] }
+	end
+	appendCards(rows, bossCells, 3, 6, 18)
+	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 
-	-- 最高记录
-	add("")
-	add("最高记录", PANEL_C.gold)
+	-- 最高记录：左右对齐的表格行
+	rows[#rows + 1] = { t = "head", s = "最高记录", h = 20 }
 	local function when(r)
-		if not r then return "—" end
+		if not r then return "" end
 		local t = panelDayText(r)
-		return t ~= "" and t or "—"
+		return t ~= "" and ("（" .. t .. "）") or ""
 	end
 	local function bestStat(key)
-		local best, bestV, bestR = "—", 0, nil
+		local best, bestV, bestR = nil, 0, nil
 		for _, r in ipairs(runs) do
 			local raw = (r.stats or {})[key]
 			local v = tonumber(raw) or 0
@@ -3370,7 +3530,7 @@ local function panelLinesStats(runs, maxW)
 			end
 		end
 		if not bestR then return "—" end
-		return best .. "（" .. when(bestR) .. "）"
+		return best .. when(bestR)
 	end
 	local function bestQuality(q)
 		local best, bestR = 0, nil
@@ -3382,7 +3542,7 @@ local function panelLinesStats(runs, maxW)
 			if n > best then best = n; bestR = r end
 		end
 		if not bestR then return "—" end
-		return tostring(best) .. " 件（" .. when(bestR) .. "）"
+		return tostring(best) .. " 件" .. when(bestR)
 	end
 	local bestDur, bestR = nil, nil
 	for _, r in ipairs(runs) do
@@ -3392,14 +3552,20 @@ local function panelLinesStats(runs, maxW)
 			bestR = r
 		end
 	end
-	wrap("攻击 " .. bestStat("damage") .. "   射速 " .. bestStat("tears"), PANEL_C.text)
-	wrap("射程 " .. bestStat("range") .. "   弹速 " .. bestStat("shotspeed"), PANEL_C.text)
-	wrap("幸运 " .. bestStat("luck"), PANEL_C.text)
-	wrap("四级道具 " .. bestQuality(4) .. "   三级道具 " .. bestQuality(3), PANEL_C.text)
-	wrap("最快通关 " .. (bestR and (panelDur(bestDur) .. "（" .. when(bestR) .. "）") or "—"), PANEL_C.text)
-	return lines
+	local kv = {
+		{ "攻击", bestStat("damage") }, { "射速", bestStat("tears") },
+		{ "射程", bestStat("range") }, { "弹速", bestStat("shotspeed") },
+		{ "移速", bestStat("speed") }, { "幸运", bestStat("luck") },
+		{ "四级道具", bestQuality(4) }, { "三级道具", bestQuality(3) },
+		{ "最快通关", bestR and (panelDur(bestDur) .. when(bestR)) or "—" },
+	}
+	for _, p in ipairs(kv) do
+		rows[#rows + 1] = { t = "kv", label = p[1], value = p[2], h = 16, line = true }
+	end
+	return rows
 end
 
+-- ==================== 开关 / 输入 ====================
 local function panelToggle(open)
 	if open then
 		if panel.open then return end
@@ -3412,6 +3578,7 @@ local function panelToggle(open)
 		if okP and paused then return end
 		panel.open = true
 		panel.page = 0
+		panel.stats = false
 		panel.sel = 1
 		panel.scroll = 0
 		panel.maxScroll = 0
@@ -3481,6 +3648,7 @@ local function panelClickArrow()
 end
 
 local function panelChangeRun(delta)
+	if panel.stats then return end
 	local n = #(state.runs or {})
 	if n <= 0 then panel.sel = 1; return end
 	panel.sel = panel.sel + delta
@@ -3492,6 +3660,7 @@ end
 
 local function panelSetPage(page)
 	local count = #PANEL_TABS
+	panel.stats = false
 	panel.page = ((page % count) + count) % count
 	panel.scroll = 0
 	panel.maxScroll = 0
@@ -3510,11 +3679,17 @@ local function panelTick()
 		end
 		if down(Keyboard.KEY_A) then panelSetPage(panel.page - 1) end
 		if down(Keyboard.KEY_D) then panelSetPage(panel.page + 1) end
-		if Input.IsButtonTriggered(Keyboard.KEY_TAB, 0) then panelSetPage(panel.page + 1) end
-		if Input.IsButtonTriggered(Keyboard.KEY_LEFT, 0) then panelChangeRun(-1) end
-		if Input.IsButtonTriggered(Keyboard.KEY_RIGHT, 0) then panelChangeRun(1) end
-		local click = panelClickArrow()
-		if click then panelChangeRun(click) end
+		if Input.IsButtonTriggered(Keyboard.KEY_TAB, 0) then
+			panel.stats = not panel.stats
+			panel.scroll = 0
+			panel.maxScroll = 0
+		end
+		if not panel.stats then
+			if Input.IsButtonTriggered(Keyboard.KEY_LEFT, 0) then panelChangeRun(-1) end
+			if Input.IsButtonTriggered(Keyboard.KEY_RIGHT, 0) then panelChangeRun(1) end
+			local click = panelClickArrow()
+			if click then panelChangeRun(click) end
+		end
 		if down(Keyboard.KEY_W) or Input.IsButtonTriggered(Keyboard.KEY_UP, 0) then
 			panel.scroll = math.max(0, panel.scroll - 1)
 		end
@@ -3526,18 +3701,19 @@ local function panelTick()
 	end
 end
 
+-- ==================== 概览页（固定布局，不用滚动） ====================
 local function panelRenderOverview(r, x, y, w)
 	local st = r.stats or {}
 	local res = r.result or "?"
 	local cy = y
 
-	-- ===== 头部卡片：头像 + 角色 / 结果 / 模式 / 日期 / 时长 / 种子 =====
+	-- 头部卡片：头像 + 角色 / 结果 / 模式 / 日期 / 时长 / 种子
 	local hh = 58
-	panelRect(x, cy, w, hh, PANEL_C.card)
-	panelRect(x, cy, 2, hh, panelResultColor(res))
+	panelCard(x, cy, w, hh, 4, PANEL_C.card, PANEL_C.line)
+	panelRound(x + 3, cy + 7, 2, hh - 14, 1, panelResultColor(res))   -- 结果色左边条
 	local frame = panelHeadFrame(r.charId)
 	if frame then
-		panelRect(x + 10, cy + 9, 40, 40, PANEL_C.card2)
+		panelCard(x + 10, cy + 9, 40, 40, 3, PANEL_C.card2, PANEL_C.line)
 		panelIcon(frame, x + 12, cy + 11, nil, 0.75)   -- 48 * 0.75 = 36
 	end
 	local tx = x + 60
@@ -3545,12 +3721,11 @@ local function panelRenderOverview(r, x, y, w)
 	panelText(tx, cy + 7, name, PANEL_C.text, PANEL_S)
 	local nameW = panelTextW(name, PANEL_S)
 	local badge = res
-	local bw = panelTextW(badge, PANEL_SM) + 10
-	panelRect(tx + nameW + 8, cy + 8, bw, 14, PANEL_C.card2)
-	panelText(tx + nameW + 13, cy + 10, badge, panelResultColor(res), PANEL_SM)
+	local bw = panelTextW(badge, PANEL_SM) + 12
+	panelRound(tx + nameW + 8, cy + 8, bw, 14, 3, PANEL_C.card2)
+	panelText(tx + nameW + 14, cy + 10, badge, panelResultColor(res), PANEL_SM)
 	local modeX = tx + nameW + 8 + bw + 8
-	local mode = tostring(r.mode or "?")
-	panelText(modeX, cy + 9, mode, PANEL_C.dim, PANEL_SM)
+	panelText(modeX, cy + 9, tostring(r.mode or "?"), PANEL_C.dim, PANEL_SM)
 
 	local meta = {}
 	local dayText = panelDayText(r)
@@ -3570,10 +3745,10 @@ local function panelRenderOverview(r, x, y, w)
 	end
 	panelText(tx, cy + 40, seedLine, PANEL_C.muted, PANEL_SM)
 
-	-- ===== 属性条：一张卡片 6 列（图标 + 数值 + 名称） =====
+	-- 属性条：一张卡片 6 列（图标 + 数值 + 名称）
 	local sy = cy + hh + 8
 	local sh = 56
-	panelRect(x, sy, w, sh, PANEL_C.card)
+	panelCard(x, sy, w, sh, 4, PANEL_C.card, PANEL_C.line)
 	local cells = {
 		{ PANEL_ICON.damage, "伤害", st.damage },
 		{ PANEL_ICON.tears, "射速", st.tears },
@@ -3586,44 +3761,40 @@ local function panelRenderOverview(r, x, y, w)
 	for i, c in ipairs(cells) do
 		local cx = x + (i - 1) * colW
 		local mid = cx + math.floor(colW / 2)
-		if i > 1 then panelRect(cx, sy + 9, 1, sh - 18, PANEL_C.line) end
+		if i > 1 then panelRect(cx, sy + 10, 1, sh - 20, PANEL_C.line) end
 		panelIcon(c[1], mid - 8, sy + 7, nil, 1.0)
 		local val = c[3] ~= nil and tostring(c[3]) or "—"
 		panelText(mid - math.floor(panelTextW(val, PANEL_S) / 2), sy + 25, val, PANEL_C.text, PANEL_S)
 		panelText(mid - math.floor(panelTextW(c[2], PANEL_SM) / 2), sy + 41, c[2], PANEL_C.muted, PANEL_SM)
 	end
 
-	-- ===== 生命 / 硬币 / 炸弹 / 钥匙（图标 + 数量） =====
+	-- 硬币 / 炸弹 / 钥匙（图标 + 数量，三等分）
 	local py2 = sy + sh + 8
 	local ph2 = 30
-	panelRect(x, py2, w, ph2, PANEL_C.card)
-	local hp = tonumber(r.heartsTotal)
-	if not hp then
-		hp = (tonumber(st.hearts) or 0) + (tonumber(st.soul) or 0) + (tonumber(st.black) or 0)
-			+ (tonumber(st.bone) or 0) + (tonumber(st.rotten) or 0)
-	end
+	panelCard(x, py2, w, ph2, 4, PANEL_C.card, PANEL_C.line)
 	local picks = {
-		{ PANEL_ICON.heart, math.floor(hp) },
 		{ PANEL_ICON.coin, st.coins },
 		{ PANEL_ICON.bomb, st.bombs },
 		{ PANEL_ICON.key, st.keys },
 	}
-	local ix = x + 10
-	for _, p in ipairs(picks) do
-		panelIcon(p[1], ix, py2 + 7, nil, 1.0)
+	local pickW = math.floor(w / 3)
+	for i, p in ipairs(picks) do
+		local cx = x + (i - 1) * pickW
+		panelIcon(p[1], cx + 14, py2 + 7, nil, 1.0)
 		local txt = p[2] ~= nil and tostring(p[2]) or "—"
-		panelText(ix + 20, py2 + 8, txt, PANEL_C.text, PANEL_S)
-		ix = ix + 20 + math.floor(panelTextW(txt, PANEL_S)) + 16
+		panelText(cx + 34, py2 + 8, txt, PANEL_C.text, PANEL_S)
 	end
 	if r.killer and r.killer ~= "" then
 		local kt = "死因  " .. tostring(r.killer)
 		local kw = panelTextW(kt, PANEL_SM)
-		if x + w - 10 - kw > ix then
-			panelText(x + w - 10 - kw, py2 + 10, kt, PANEL_C.lose, PANEL_SM)
+		local kx = x + w - 12 - kw
+		if kx > x + pickW + 46 then
+			panelText(kx, py2 + 10, kt, PANEL_C.lose, PANEL_SM)
 		end
 	end
 end
 
+-- ==================== 主渲染 ====================
 local function panelRender()
 	if not panel.open then return end
 	local sw = tonumber(Isaac.GetScreenWidth()) or 480
@@ -3635,12 +3806,11 @@ local function panelRender()
 	local px = math.floor((sw - pw) / 2)
 	local py = math.floor((sh - ph) / 2)
 
-	-- 阴影 + 冷灰细边 + 深蓝灰底（不再用金色外圈）
-	panelRect(px + 2, py + 3, pw, ph, { 0, 0, 0, 0.45 })
-	panelRect(px, py, pw, ph, PANEL_C.border)
-	panelRect(px + 1, py + 1, pw - 2, ph - 2, PANEL_C.panel)
-	panelRect(px + 1, py + 1, pw - 2, 33, PANEL_C.header)
-	panelRect(px + 1, py + 34, pw - 2, 1, PANEL_C.line)
+	-- 圆角外框 + 深蓝灰底 + 顶栏
+	panelCard(px, py, pw, ph, 4, PANEL_C.panel, PANEL_C.border)
+	panelRound(px + 1, py + 1, pw - 2, 34, 3, PANEL_C.header)
+	panelRect(px + 1, py + 18, pw - 2, 17, PANEL_C.header)   -- 补齐顶栏下沿圆角
+	panelRect(px + 1, py + 35, pw - 2, 1, PANEL_C.line)
 
 	local runs = state.runs or {}
 	local n = #runs
@@ -3650,47 +3820,64 @@ local function panelRender()
 	local tw = panelTextW("对局档案", PANEL_S)
 	panelText(px + 14 + tw + 8, py + 14, "RUN ARCHIVE", PANEL_C.muted, PANEL_SM)
 
-	-- 右上角：◀ 3 / 10 ▶（可点击，也可用 ← → 键）
-	local posStr = n > 0 and string.format("%d / %d", panel.sel, n) or "0 / 0"
-	local posW = panelTextW(posStr, PANEL_S)
-	local arrowRx = px + pw - 14 - 12
-	local posX = arrowRx - 6 - posW
-	local arrowLx = posX - 6 - 12
-	panel.clickL = { x = arrowLx - 4, y = py + 5, w = 20, h = 24 }
-	panel.clickR = { x = arrowRx - 4, y = py + 5, w = 20, h = 24 }
-	local canSwitch = n > 1
-	panelIcon(PANEL_ICON.arrowL, arrowLx, py + 12, nil, 1.0)
-	panelIcon(PANEL_ICON.arrowR, arrowRx, py + 12, nil, 1.0)
-	if not canSwitch then
-		panelRect(arrowLx, py + 12, 12, 12, PANEL_C.header)   -- 只有一局时把箭头压暗
-		panelRect(arrowRx, py + 12, 12, 12, PANEL_C.header)
+	if panel.stats then
+		panel.clickL, panel.clickR = nil, nil
+		local txt = "全部对局 · 统计"
+		panelText(px + pw - 14 - panelTextW(txt, PANEL_SM), py + 14, txt, PANEL_C.muted, PANEL_SM)
+	else
+		-- 右上角：◀ 3 / 10 ▶（可点击，也可用 ← → 键）
+		local posStr = n > 0 and string.format("%d / %d", panel.sel, n) or "0 / 0"
+		local posW = panelTextW(posStr, PANEL_S)
+		local arrowRx = px + pw - 14 - 12
+		local posX = arrowRx - 6 - posW
+		local arrowLx = posX - 6 - 12
+		panel.clickL = { x = arrowLx - 4, y = py + 5, w = 20, h = 24 }
+		panel.clickR = { x = arrowRx - 4, y = py + 5, w = 20, h = 24 }
+		local canSwitch = n > 1
+		local acol = canSwitch and PANEL_C.text or PANEL_C.muted
+		panelIcon(PANEL_ICON.arrowL, arrowLx, py + 12, acol, 1.0)
+		panelIcon(PANEL_ICON.arrowR, arrowRx, py + 12, acol, 1.0)
+		panelText(posX, py + 11, posStr, canSwitch and PANEL_C.text or PANEL_C.muted, PANEL_S)
 	end
-	panelText(posX, py + 11, posStr, PANEL_C.text, PANEL_S)
 
-	-- ===== 栏目页签 =====
+	-- ===== 栏目页签：左侧三个随对局切换，右侧「统计」为全局界面（Tab 切换） =====
+	local tabY = py + 41
 	local tx = px + 14
-	local tabY = py + 40
 	for i, name in ipairs(PANEL_TABS) do
-		local active = (panel.page == i - 1)
+		local active = (not panel.stats) and (panel.page == i - 1)
 		local nw = panelTextW(name, PANEL_S)
-		local tw2 = nw + 16
+		local tw2 = nw + 18
 		if active then
-			panelRect(tx, tabY, tw2, 19, PANEL_C.card)
-			panelRect(tx, tabY + 17, tw2, 2, PANEL_C.gold)
+			panelRound(tx, tabY, tw2, 18, 3, PANEL_C.card2)
 		end
-		panelText(tx + 8, tabY + 4, name, active and PANEL_C.gold or PANEL_C.dim, PANEL_S)
+		panelText(tx + 9, tabY + 3, name, active and PANEL_C.gold or PANEL_C.dim, PANEL_S)
 		tx = tx + tw2 + 4
 	end
-	panelRect(px + 14, py + 63, pw - 28, 1, PANEL_C.line)
+	do
+		local name = "统计"
+		local nw = panelTextW(name, PANEL_S)
+		local tw2 = nw + 18
+		local sx = px + pw - 14 - tw2
+		if panel.stats then
+			panelRound(sx, tabY, tw2, 18, 3, PANEL_C.card2)
+		end
+		panelText(sx + 9, tabY + 3, name, panel.stats and PANEL_C.gold or PANEL_C.dim, PANEL_S)
+		panelText(sx - 32, tabY + 5, "Tab", PANEL_C.muted, PANEL_SM)
+	end
+	panelRect(px + 14, py + 62, pw - 28, 1, PANEL_C.line)
 
 	-- ===== 内容区 =====
 	local rx = px + 14
 	local rw = pw - 28
 	local contentY = py + 68
-	local contentH = ph - 90          -- 到页脚分割线为止
+	local contentH = ph - 88          -- 到页脚分割线为止
 
-	if n == 0 then
+	if panel.stats then
+		panel.contentW = rw - 12
+		panelDrawRows(panelRowsStats(runs, panel.contentW), rx, contentY, contentH, panel.contentW)
+	elseif n == 0 then
 		panel.maxScroll = 0
+		panel.scroll = 0
 		panelText(rx, contentY + 30, "暂无已结算对局", PANEL_C.dim, PANEL_S)
 		panelText(rx, contentY + 50, "对局结束（胜利 / 失败 / 中断）后会自动记录到这里", PANEL_C.muted, PANEL_SM)
 	else
@@ -3704,41 +3891,17 @@ local function panelRender()
 			panelRenderOverview(r, rx, contentY, rw)
 		elseif panel.page == 1 then
 			panel.contentW = rw - 12
-			panelDrawLines(panelLinesRoute(r, panel.contentW), rx, contentY, contentH)
-		elseif panel.page == 2 then
-			panel.contentW = rw - 12
-			panelDrawLines(panelLinesItems(r, panel.contentW), rx, contentY, contentH)
+			panelDrawRows(panelRowsRoute(r, panel.contentW), rx, contentY, contentH, panel.contentW)
 		else
-			-- 统计页：顶部四张数字卡片固定，其余文字行可滚动
-			local win, lose, quit = 0, 0, 0
-			for _, rr in ipairs(runs) do
-				if rr.result == "胜利" then win = win + 1
-				elseif rr.result == "失败" then lose = lose + 1
-				elseif rr.result == "中断" then quit = quit + 1 end
-			end
-			local cards = {
-				{ "总对局", n, PANEL_C.gold }, { "胜利", win, PANEL_C.win },
-				{ "失败", lose, PANEL_C.lose }, { "中断", quit, PANEL_C.quit },
-			}
-			local gap = 6
-			local cw = math.floor((rw - gap * 3) / 4)
-			local ch = 34
-			for i, c in ipairs(cards) do
-				local cx = rx + (i - 1) * (cw + gap)
-				panelRect(cx, contentY, cw, ch, PANEL_C.card)
-				panelText(cx + 9, contentY + 9, tostring(c[2]), c[3], 1.25)
-				local lw = panelTextW(c[1], PANEL_SM)
-				panelText(cx + cw - 8 - lw, contentY + 13, c[1], PANEL_C.muted, PANEL_SM)
-			end
 			panel.contentW = rw - 12
-			local lines = panelLinesStats(runs, panel.contentW)
-			panelDrawLines(lines, rx, contentY + ch + 6, contentH - ch - 6)
+			panelDrawRows(panelRowsItems(r, panel.contentW), rx, contentY, contentH, panel.contentW)
 		end
 	end
 
 	-- ===== 页脚操作提示 =====
 	panelRect(px + 14, py + ph - 18, pw - 28, 1, PANEL_C.line)
-	panelText(px + 14, py + ph - 14, "A / D 切栏目    W / S 滚动    ← / → 换对局    F7 / Esc 关闭", PANEL_C.muted, PANEL_SM)
+	panelText(px + 14, py + ph - 14,
+		"A / D 切栏目    Tab 统计    W / S 滚动    ← / → 换对局    F7 / Esc 关闭", PANEL_C.muted, PANEL_SM)
 end
 
 -- 打开面板时受伤 / 切层 / 结算 / 退出立即关闭，避免角色被锁住

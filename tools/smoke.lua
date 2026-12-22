@@ -557,84 +557,80 @@ end
 if log:find("击败 Boss", 1, true) or log:find("颗", 1, true) then
 	error("概览页不该再用「多少颗心 / 击败 Boss N 个」这类文字：" .. log:sub(1, 220))
 end
+if log:find("今日", 1, true) then error("日期不该再写「今日」：" .. log:sub(1, 220)) end
 if not log:find("1 / ", 1, true) then error("面板缺少当前对局编号") end
 
--- A / D 切栏目
+-- A / D 在 路线 / 道具 / 概览 之间切换（统计已单列，靠 Tab）
+local function press(k)
+	TRIGGERED = {}
+	TRIGGERED[k] = true
+	DRAW_LOG = {}
+	fire("MC_POST_RENDER")
+	TRIGGERED = {}
+	return table.concat(DRAW_LOG, "|")
+end
+
 DRAW_LOG = {}
-TRIGGERED[Keyboard.KEY_D] = true
-fire("MC_POST_RENDER")
-TRIGGERED = {}
-local routeLog = table.concat(DRAW_LOG, "|")
+local routeLog = press(Keyboard.KEY_D)
 if not routeLog:find("本局路线", 1, true) or not routeLog:find("击败的 Boss", 1, true) then
 	error("按 D 应切到路线页：" .. routeLog:sub(1, 160))
 end
 DRAW_LOG = {}
-TRIGGERED[Keyboard.KEY_D] = true
-fire("MC_POST_RENDER")
-TRIGGERED = {}
-local itemLog = table.concat(DRAW_LOG, "|")
-for _, word in ipairs({ "主动道具", "被动道具", "饰品", "最终持有" }) do
+local itemLog = press(Keyboard.KEY_D)
+for _, word in ipairs({ "主动道具", "被动道具", "饰品", "表示结算时仍持有" }) do
 	if not itemLog:find(word, 1, true) then error("道具页缺少分区：" .. word) end
 end
+-- 再按 D 回到概览（不会进入统计）
 DRAW_LOG = {}
-TRIGGERED[Keyboard.KEY_D] = true
-fire("MC_POST_RENDER")
-TRIGGERED = {}
-local statsLog = table.concat(DRAW_LOG, "|")
-for _, word in ipairs({ "总对局", "当前连胜", "角色使用次数", "终局 Boss 击败次数" }) do
+local backLog = press(Keyboard.KEY_D)
+if not backLog:find("伤害", 1, true) then error("按两次 D 后应回到概览页") end
+
+-- Tab 切到独立统计界面
+DRAW_LOG = {}
+local statsLog = press(Keyboard.KEY_TAB)
+for _, word in ipairs({ "全部对局", "总对局", "当前连胜", "角色使用次数", "终局 Boss 击败次数" }) do
 	if not statsLog:find(word, 1, true) then error("统计页缺少内容：" .. word) end
 end
--- 下面几行要滚动后才看得到
+if statsLog:find("1 / ", 1, true) then error("统计界面是全局的，不该显示当前对局编号") end
+-- 统计页内容较长：S 滚动后能找到后面的内容
 local scrolled = statsLog
-for _ = 1, 16 do
+for _ = 1, 24 do
 	DRAW_LOG = {}
-	TRIGGERED[Keyboard.KEY_S] = true
-	fire("MC_POST_RENDER")
-	TRIGGERED = {}
-	scrolled = scrolled .. "|" .. table.concat(DRAW_LOG, "|")
+	scrolled = scrolled .. "|" .. press(Keyboard.KEY_S)
 end
-for _, word in ipairs({ "最高记录", "最快通关", "四级道具" }) do
+for _, word in ipairs({ "最高记录", "最快通关", "四级道具", "移速" }) do
 	if not scrolled:find(word, 1, true) then error("统计页滚动后缺少内容：" .. word) end
 end
--- 滚到底后 W 应能往回滚
+-- W 往回滚
 DRAW_LOG = {}
 fire("MC_POST_RENDER")
 local bottomLog = table.concat(DRAW_LOG, "|")
 DRAW_LOG = {}
-TRIGGERED[Keyboard.KEY_W] = true
-fire("MC_POST_RENDER")
-TRIGGERED = {}
-if table.concat(DRAW_LOG, "|") == bottomLog then error("按 W 应能往回滚") end
--- A 回退：统计 → 道具 → 路线 → 概览
-for _ = 1, 3 do
-	TRIGGERED[Keyboard.KEY_A] = true
-	fire("MC_POST_RENDER")
-	TRIGGERED = {}
-end
+local upLog = press(Keyboard.KEY_W)
+if upLog == bottomLog then error("按 W 应能往回滚") end
+-- 统计界面里 ← → 不换局
 DRAW_LOG = {}
-fire("MC_POST_RENDER")
-if not table.concat(DRAW_LOG, "|"):find("伤害", 1, true) then error("按 A 应能回到概览页") end
+local statsRight = press(Keyboard.KEY_RIGHT)
+if statsRight:find("2 / ", 1, true) then error("统计界面不该响应换局箭头") end
+-- 再按 Tab 回到原栏目（概览）
+DRAW_LOG = {}
+local back2 = press(Keyboard.KEY_TAB)
+if not back2:find("伤害", 1, true) then error("再按 Tab 应回到对局栏目") end
 
 -- ← → 换局
 DRAW_LOG = {}
-TRIGGERED[Keyboard.KEY_RIGHT] = true
-fire("MC_POST_RENDER")
-TRIGGERED = {}
-if not table.concat(DRAW_LOG, "|"):find("2 / ", 1, true) then
-	error("按 → 应切到第 2 条记录：" .. table.concat(DRAW_LOG, "|"):sub(1, 120))
+local rightLog = press(Keyboard.KEY_RIGHT)
+if not rightLog:find("2 / ", 1, true) then
+	error("按 → 应切到第 2 条记录：" .. rightLog:sub(1, 120))
 end
 
 -- F7 关闭恢复操作
-TRIGGERED[Keyboard.KEY_F7] = true
-fire("MC_POST_RENDER")
-TRIGGERED = {}
+press(Keyboard.KEY_F7)
 if PLAYER.ControlsEnabled ~= true then error("关闭面板应恢复玩家操作") end
 if HUD_VISIBLE ~= true then error("关闭面板应恢复 HUD") end
 
 -- 打开后切层会自动关闭并恢复操作
-TRIGGERED[Keyboard.KEY_F7] = true
-fire("MC_POST_RENDER")
-TRIGGERED = {}
+press(Keyboard.KEY_F7)
 if PLAYER.ControlsEnabled ~= false then error("应能再次打开面板") end
 fire("MC_POST_NEW_LEVEL", 2, 1)
 if PLAYER.ControlsEnabled ~= true then error("切层后应自动关闭面板并恢复操作") end
