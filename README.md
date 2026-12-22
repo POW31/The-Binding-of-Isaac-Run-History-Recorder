@@ -31,7 +31,12 @@
 - **道具**：分「主动道具 / 被动道具 / 饰品」三栏，每个道具一张圆角小卡片、每行 3 个对齐排列（过长可滚动）；
   边框颜色 = 品质（1 级绿 / 2 级蓝 / 3 级紫 / 4 级金），**虚线边框 = 非最终持有**（实线即最终持有）
 - **统计**（Tab 独立界面）：总对局/胜利/失败/中断/当前连胜数字卡片、角色使用次数卡片、终局 Boss 击败次数卡片、最高记录（六项属性、三四级道具、最快通关）
-- 面板全部卡片为圆角描边；中文用自带的 Fusion Pixel 字体按整数倍缩放（12px 正文 / 9px 说明），不依赖 EID / MCM / io 权限；图标与角色头像取自游戏原版 UI 素材（打包在 `resources/gfx/ui/panel_icons.*`）；历史来自与查看器同一份 `state.runs`
+- 面板全部卡片为圆角描边；中文用自带的 Fusion Pixel 字体，**所有文字/图标只用整数倍缩放（1.0，统计大数字 2.0）**，不做小数缩放，不依赖 EID / MCM / io 权限；图标与角色头像取自游戏原版 UI 素材（打包在 `resources/gfx/ui/panel_icons.*`）；历史来自与查看器同一份 `state.runs`
+- **不同分辨率适配**：面板按 `Isaac.GetScreenWidth()/GetScreenHeight()` 自动居中（16:9 / 16:10 / 超宽屏均可）。
+  若整体文字发糊，是游戏把 480×270 渲染画面按窗口非整数倍拉伸并开着滤镜导致，不是面板字体问题：
+  可在游戏选项关闭 **Filter**，或改用整数倍分辨率（1920×1080、1920×1200、2880×1800 等），
+  或在 `Documents\My Games\Binding of Isaac Repentance+\options.ini` 调大 `MaxRenderScale`（≥2，推荐 4）、`MaxScale`（99）；
+  F7 打开时 `log.txt` 会记一行 `[RunArchive] panel display: render=.. pointScale=.. filter=.. maxRenderScale=..` 便于排查
 
 ## 重要内容
 - （推荐）游戏内按 F8 导出记录并打开浏览器（需要steam启动选项里面加--luadebug）

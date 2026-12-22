@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.35"
+local MOD_VERSION = "1.0.36"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -3148,7 +3148,9 @@ end
 -- F7 打开/关闭；A/D 切栏目（概览/路线/道具）；Tab 切到独立的「统计」界面；W/S 滚动；← → 或点右上角箭头换对局；Esc 关闭。
 local PANEL_TABS = { "概览", "路线", "道具" }
 local PANEL_S = 1.0          -- 正文（12px 整数缩放，清晰）
-local PANEL_SM = 0.75        -- 次要说明（9px）
+local PANEL_SM = 1.0         -- 次要文字也只用 1.0：BMFont 用 0.75 等小数缩放会被双线性采样糊掉，
+                             -- 再叠上游戏非整数倍窗口缩放（如 2560x1600 = 5.33x）会特别模糊；
+                             -- 层级改用颜色区分，不再靠缩字号
 local PANEL_LINE = 15        -- 文本行高
 
 local PANEL_C = {
@@ -3480,13 +3482,14 @@ local function panelDrawRow(row, x, y, maxW)
 		local gap = 6
 		local n = #row.cells
 		local cw = math.floor((maxW - gap * (n - 1)) / n)
-		local h = row.h or 38
+		local h = row.h or 46
 		for i, c in ipairs(row.cells) do
 			local cx = x + (i - 1) * (cw + gap)
 			panelCard(cx, y, cw, h, 3, PANEL_C.card, PANEL_C.line)
-			panelText(cx + 8, y + 10, tostring(c.v), c.col or PANEL_C.gold, 1.25)
+			-- 数字用 2.0 整数倍（24px，像素清晰），说明文字放到下一行，避免和数字挤一起
+			panelText(cx + 7, y + 4, tostring(c.v), c.col or PANEL_C.gold, 2.0)
 			local lw = panelTextW(c.k, PANEL_SM)
-			panelText(cx + cw - 7 - lw, y + 14, c.k, PANEL_C.muted, PANEL_SM)
+			panelText(cx + cw - 6 - lw, y + 32, c.k, PANEL_C.muted, PANEL_SM)
 		end
 	elseif t == "route" then
 		panelCard(x, y, maxW, row.h, 4, PANEL_C.card, PANEL_C.line)
@@ -3652,7 +3655,7 @@ local function panelRowsItems(r, maxW)
 		end
 	end
 
-	rows[#rows + 1] = { t = "text", s = "虚线 = 非最终持有", col = PANEL_C.muted, sc = PANEL_SM, h = 14 }
+	rows[#rows + 1] = { t = "text", s = "虚线 = 非最终持有", col = PANEL_C.muted, sc = PANEL_SM, h = 17 }
 	section("主动道具（" .. #actives .. "）", toCells(actives, finalActives, true))
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 	section("被动道具（" .. #passives .. "）", toCells(passives, finalItems))
@@ -3680,7 +3683,7 @@ local function panelRowsStats(runs, maxW)
 	end
 
 	-- 顶部五张数字卡片（总对局 / 胜利 / 失败 / 中断 / 当前连胜）
-	rows[#rows + 1] = { t = "statcards", h = 38, cells = {
+	rows[#rows + 1] = { t = "statcards", h = 46, cells = {
 		{ k = "总对局", v = #runs, col = PANEL_C.gold },
 		{ k = "胜利", v = win, col = PANEL_C.win },
 		{ k = "失败", v = lose, col = PANEL_C.lose },
@@ -3824,6 +3827,16 @@ local function panelToggle(open)
 			end
 		end)
 		Isaac.DebugString("[RunArchive] panel opened (runs=" .. tostring(#(state.runs or {})) .. ")")
+		-- 清晰度排查用：Render 坐标系尺寸 / 窗口缩放档位 / Filter 是否开启
+		pcall(function()
+			local sw = Isaac.GetScreenWidth and tostring(Isaac.GetScreenWidth()) or "?"
+			local sh = Isaac.GetScreenHeight and tostring(Isaac.GetScreenHeight()) or "?"
+			local ps = (Isaac.GetScreenPointScale and tostring(Isaac.GetScreenPointScale())) or "?"
+			local filt = (Options and tostring(Options.Filter)) or "?"
+			local mrs = (Options and tostring(Options.MaxRenderScale)) or "?"
+			Isaac.DebugString(string.format("[RunArchive] panel display: render=%sx%s pointScale=%s filter=%s maxRenderScale=%s",
+				sw, sh, ps, filt, mrs))
+		end)
 	else
 		if not panel.open then return end
 		panel.open = false
@@ -3942,19 +3955,20 @@ local function panelRenderOverview(r, x, y, w)
 	panelRound(x + 3, cy + 7, 2, hh - 14, 1, panelResultColor(res))   -- 结果色左边条
 	local frame = panelHeadFrame(r.charId)
 	if frame then
-		panelCard(x + 10, cy + 9, 40, 40, 3, PANEL_C.card2, PANEL_C.line)
-		panelIcon(frame, x + 12, cy + 11, nil, 0.75)   -- 48 * 0.75 = 36
+		-- 头像 48px 原尺寸（之前 0.75 非整数缩放会糊）
+		panelCard(x + 10, cy + 5, 48, 48, 3, PANEL_C.card2, PANEL_C.line)
+		panelIcon(frame, x + 10, cy + 5, nil, 1.0)
 	end
-	local tx = x + 60
+	local tx = x + 68
 	local name = tostring(r.char or "?")
 	panelText(tx, cy + 7, name, PANEL_C.text, PANEL_S)
 	local nameW = panelTextW(name, PANEL_S)
 	local badge = res
 	local bw = panelTextW(badge, PANEL_SM) + 12
-	panelRound(tx + nameW + 8, cy + 8, bw, 14, 3, PANEL_C.card2)
-	panelText(tx + nameW + 14, cy + 10, badge, panelResultColor(res), PANEL_SM)
+	panelRound(tx + nameW + 8, cy + 5, bw, 16, 3, PANEL_C.card2)
+	panelText(tx + nameW + 14, cy + 7, badge, panelResultColor(res), PANEL_SM)
 	local modeX = tx + nameW + 8 + bw + 8
-	panelText(modeX, cy + 9, tostring(r.mode or "?"), PANEL_C.dim, PANEL_SM)
+	panelText(modeX, cy + 7, tostring(r.mode or "?"), PANEL_C.dim, PANEL_SM)
 
 	local meta = {}
 	local dayText = panelDayText(r)
@@ -3962,7 +3976,7 @@ local function panelRenderOverview(r, x, y, w)
 	meta[#meta + 1] = "时长 " .. panelDur(r.duration)
 	if (tonumber(r.stage) or 0) > 0 then meta[#meta + 1] = "层数 " .. tostring(r.stage) end
 	meta[#meta + 1] = "连胜 " .. tostring(r.streak or 0)
-	panelText(tx, cy + 25, table.concat(meta, "   "), PANEL_C.dim, PANEL_SM)
+	panelText(tx, cy + 23, table.concat(meta, "   "), PANEL_C.dim, PANEL_SM)
 
 	local seedLine
 	if r.seedStr and r.seedStr ~= "" then
@@ -3972,7 +3986,7 @@ local function panelRenderOverview(r, x, y, w)
 	else
 		seedLine = "未记录种子"
 	end
-	panelText(tx, cy + 40, seedLine, PANEL_C.muted, PANEL_SM)
+	panelText(tx, cy + 39, seedLine, PANEL_C.muted, PANEL_SM)
 
 	-- 属性条：一张卡片 6 列（图标 + 数值 + 名称）
 	local sy = cy + hh + 8
@@ -3997,7 +4011,7 @@ local function panelRenderOverview(r, x, y, w)
 		panelText(mid - math.floor(panelTextW(c[2], PANEL_SM) / 2), sy + 41, c[2], PANEL_C.muted, PANEL_SM)
 	end
 
-	-- 硬币 / 炸弹 / 钥匙（图标 + 数量，三等分）
+	-- 硬币 / 炸弹 / 钥匙（图标 + 数量，靠左三列；右侧剩余空间给死因）
 	local py2 = sy + sh + 8
 	local ph2 = 30
 	panelCard(x, py2, w, ph2, 4, PANEL_C.card, PANEL_C.line)
@@ -4006,19 +4020,20 @@ local function panelRenderOverview(r, x, y, w)
 		{ PANEL_ICON.bomb, st.bombs },
 		{ PANEL_ICON.key, st.keys },
 	}
-	local pickW = math.floor(w / 3)
+	local pickSlot = 58
 	for i, p in ipairs(picks) do
-		local cx = x + (i - 1) * pickW
-		panelIcon(p[1], cx + 14, py2 + 7, nil, 1.0)
+		local cx = x + 12 + (i - 1) * pickSlot
+		panelIcon(p[1], cx, py2 + 7, nil, 1.0)
 		local txt = p[2] ~= nil and tostring(p[2]) or "—"
-		panelText(cx + 34, py2 + 8, txt, PANEL_C.text, PANEL_S)
+		panelText(cx + 20, py2 + 9, txt, PANEL_C.text, PANEL_S)
 	end
 	if r.killer and r.killer ~= "" then
-		local kt = "死因  " .. tostring(r.killer)
-		local kw = panelTextW(kt, PANEL_SM)
-		local kx = x + w - 12 - kw
-		if kx > x + pickW + 46 then
-			panelText(kx, py2 + 10, kt, PANEL_C.lose, PANEL_SM)
+		local kx0 = x + 12 + 3 * pickSlot + 6
+		local maxKW = x + w - 12 - kx0
+		if maxKW > 24 then
+			local kt = panelFit("死因  " .. tostring(r.killer), maxKW, PANEL_SM)
+			local kw = panelTextW(kt, PANEL_SM)
+			panelText(x + w - 12 - kw, py2 + 9, kt, PANEL_C.lose, PANEL_SM)
 		end
 	end
 end
@@ -4047,12 +4062,12 @@ local function panelRender()
 	-- ===== 标题栏 =====
 	panelText(px + 14, py + 11, "对局档案", PANEL_C.gold, PANEL_S)
 	local tw = panelTextW("对局档案", PANEL_S)
-	panelText(px + 14 + tw + 8, py + 14, "RUN ARCHIVE", PANEL_C.muted, PANEL_SM)
+	panelText(px + 14 + tw + 8, py + 12, "RUN ARCHIVE", PANEL_C.muted, PANEL_SM)
 
 	if panel.stats then
 		panel.clickL, panel.clickR = nil, nil
 		local txt = "全部对局 · 统计"
-		panelText(px + pw - 14 - panelTextW(txt, PANEL_SM), py + 14, txt, PANEL_C.muted, PANEL_SM)
+		panelText(px + pw - 14 - panelTextW(txt, PANEL_SM), py + 12, txt, PANEL_C.muted, PANEL_SM)
 	else
 		-- 右上角：◀ 3 / 10 ▶（可点击，也可用 ← → 键）
 		local posStr = n > 0 and string.format("%d / %d", panel.sel, n) or "0 / 0"
@@ -4092,7 +4107,7 @@ local function panelRender()
 		end
 		panelText(sx + 9, tabY + 2, name, panel.stats and PANEL_C.gold or PANEL_C.dim, PANEL_S)
 		local hw = panelTextW("Tab", PANEL_SM)
-		panelText(sx - 5 - hw, tabY + 4, "Tab", PANEL_C.muted, PANEL_SM)
+		panelText(sx - 5 - hw, tabY + 3, "Tab", PANEL_C.muted, PANEL_SM)
 	end
 	panelRect(px + 14, py + 62, pw - 28, 1, PANEL_C.line)
 
@@ -4129,8 +4144,8 @@ local function panelRender()
 	end
 
 	-- ===== 页脚操作提示 =====
-	panelRect(px + 14, py + ph - 18, pw - 28, 1, PANEL_C.line)
-	panelText(px + 14, py + ph - 14,
+	panelRect(px + 14, py + ph - 19, pw - 28, 1, PANEL_C.line)
+	panelText(px + 14, py + ph - 15,
 		"A / D 切栏目    Tab 统计    W / S 滚动    ← / → 换对局    F7 / Esc 关闭", PANEL_C.muted, PANEL_SM)
 end
 
