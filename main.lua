@@ -3067,7 +3067,8 @@ local function panelIcon(idx, x, y, col, scale)
 	if not panel.icons or not idx then return end
 	scale = scale or 1
 	pcall(function()
-		panel.icons:SetFrame("idle", 0, idx)
+		-- 引擎只支持 SetFrame(frame) / SetFrame(anim, frame)，没有三参数重载
+		panel.icons:SetFrame("idle", idx)
 		panel.icons.Scale = Vector(scale, scale)
 		panel.icons:Render(Vector(x, y))
 	end)
