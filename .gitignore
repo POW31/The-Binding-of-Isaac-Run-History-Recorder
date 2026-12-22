@@ -4,6 +4,8 @@ records/records.js
 records/config.txt
 records/.f8_signal
 records/.f8_alive
+records/.f8_stat
+records/.f8_trace
 
 # 依赖与临时文件
 tools/node_modules/

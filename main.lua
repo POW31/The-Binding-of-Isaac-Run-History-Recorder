@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.25"
+local MOD_VERSION = "1.0.26"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -3019,6 +3019,10 @@ local PANEL_C = {
 	card2  = { 0.155, 0.165, 0.235, 1 },
 	border = { 0.25, 0.27, 0.38, 1 },
 	line   = { 0.20, 0.21, 0.30, 1 },
+	q1     = { 0.42, 0.82, 0.52, 1 },   -- 1 级：绿
+	q2     = { 0.38, 0.64, 0.96, 1 },   -- 2 级：蓝
+	q3     = { 0.72, 0.50, 0.94, 1 },   -- 3 级：紫
+	q4     = { 0.98, 0.78, 0.38, 1 },   -- 4 级：金
 }
 
 -- panel_icons.anm2 帧序号（与 tools/build_panel_icons.js 保持一致）
@@ -3223,16 +3227,42 @@ end
 --   route 路线（楼层名 + 箭头图标，自动换行）
 --   statcards 大数字卡片行
 
-local function panelDrawCell(c, x, y, w, h)
-	panelCard(x, y, w, h, 3, c.fill or PANEL_C.card, PANEL_C.line)
-	local rightPad = c.mark and 14 or 7
-	local maxTextW = w - 7 - rightPad
-	local label = panelFit(c.label, maxTextW, PANEL_S)
-	local ty = y + math.floor((h - 12) / 2) + 1
-	panelText(x + 7, ty, label, c.col or PANEL_C.text, PANEL_S)
-	if c.mark then
-		panelText(x + w - 13, ty, "◆", PANEL_C.gold, PANEL_S)
+local function panelQualityColor(q)
+	q = tonumber(q) or 0
+	if q >= 4 then return PANEL_C.q4 end
+	if q == 3 then return PANEL_C.q3 end
+	if q == 2 then return PANEL_C.q2 end
+	if q == 1 then return PANEL_C.q1 end
+	return nil
+end
+
+-- 在已画好的卡片边框上挖出等距缺口 → 虚线边框（卡片都画在内容区底色上）
+local function panelDashGaps(x, y, w, h, r, bgCol)
+	if w < r * 2 + 8 or h < r * 2 + 4 then return end
+	local x1, x2 = x + r + 2, x + w - r - 3
+	local y1, y2 = y + r + 2, y + h - r - 3
+	for gx = x1, x2, 5 do
+		panelRect(gx, y, 2, 1, bgCol)
+		panelRect(gx, y + h - 1, 2, 1, bgCol)
 	end
+	for gy = y1, y2, 5 do
+		panelRect(x, gy, 1, 2, bgCol)
+		panelRect(x + w - 1, gy, 1, 2, bgCol)
+	end
+end
+
+local function panelDrawCell(c, x, y, w, h)
+	-- 道具卡片：边框颜色 = 品质色；非最终持有 = 虚线，最终持有 = 实线
+	local border = c.border or panelQualityColor(c.q) or PANEL_C.line
+	panelCard(x, y, w, h, 3, c.fill or PANEL_C.card, border)
+	if c.final == false then
+		panelDashGaps(x, y, w, h, 3, PANEL_C.panel)
+	end
+	local maxTextW = w - 14
+	local label = panelFit(c.label, maxTextW, PANEL_S)
+	-- 字体视觉上偏下 1px，这里上移让文字在卡片里真正居中
+	local ty = y + math.floor((h - 12) / 2) - 1
+	panelText(x + 7, ty, label, c.col or PANEL_C.text, PANEL_S)
 end
 
 local function panelDrawRow(row, x, y, maxW)
@@ -3271,9 +3301,9 @@ local function panelDrawRow(row, x, y, maxW)
 		for i, c in ipairs(row.cells) do
 			local cx = x + (i - 1) * (cw + gap)
 			panelCard(cx, y, cw, h, 3, PANEL_C.card, PANEL_C.line)
-			panelText(cx + 8, y + 8, tostring(c.v), c.col or PANEL_C.gold, 1.25)
+			panelText(cx + 8, y + 10, tostring(c.v), c.col or PANEL_C.gold, 1.25)
 			local lw = panelTextW(c.k, PANEL_SM)
-			panelText(cx + cw - 7 - lw, y + 13, c.k, PANEL_C.muted, PANEL_SM)
+			panelText(cx + cw - 7 - lw, y + 14, c.k, PANEL_C.muted, PANEL_SM)
 		end
 	elseif t == "route" then
 		local lh = 16
@@ -3426,7 +3456,11 @@ local function panelRowsItems(r, maxW)
 			local name = tostring(it.name or ("#" .. tostring(it.id)))
 			local cnt = tonumber(it.count or 1) or 1
 			if cnt > 1 then name = name .. " ×" .. cnt end
-			cells[#cells + 1] = { label = name, mark = marks[tonumber(it.id) or -1] == true }
+			cells[#cells + 1] = {
+				label = name,
+				q = tonumber(it.quality) or 0,
+				final = marks[tonumber(it.id) or -1] == true,
+			}
 		end
 		return cells
 	end
@@ -3439,7 +3473,8 @@ local function panelRowsItems(r, maxW)
 		end
 	end
 
-	rows[#rows + 1] = { t = "text", s = "◆ 表示结算时仍持有", col = PANEL_C.muted, sc = PANEL_SM, h = 14 }
+	rows[#rows + 1] = { t = "text", s = "实线 最终持有 · 虚线 未持有 · 边框色 = 品质：1绿 2蓝 3紫 4金",
+		col = PANEL_C.muted, sc = PANEL_SM, h = 14 }
 	section("主动道具（" .. #actives .. "）", toCells(actives, finalActives))
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 	section("被动道具（" .. #passives .. "）", toCells(passives, finalItems))
@@ -3448,7 +3483,7 @@ local function panelRowsItems(r, maxW)
 	local trinketCells = {}
 	for _, t in ipairs(r.trinkets or {}) do
 		local name = tostring(t.name or ("#" .. tostring(t.id)))
-		trinketCells[#trinketCells + 1] = { label = name, mark = finalTrinkets[tonumber(t.id) or -1] == true }
+		trinketCells[#trinketCells + 1] = { label = name, final = finalTrinkets[tonumber(t.id) or -1] == true }
 	end
 	section("饰品（" .. #trinketCells .. "）", trinketCells)
 	return rows
@@ -3866,7 +3901,7 @@ local function panelRender()
 		if active then
 			panelRound(tx, tabY, tw2, 18, 3, PANEL_C.card2)
 		end
-		panelText(tx + 9, tabY + 3, name, active and PANEL_C.gold or PANEL_C.dim, PANEL_S)
+		panelText(tx + 9, tabY + 2, name, active and PANEL_C.gold or PANEL_C.dim, PANEL_S)
 		tx = tx + tw2 + 4
 	end
 	do
@@ -3877,8 +3912,9 @@ local function panelRender()
 		if panel.stats then
 			panelRound(sx, tabY, tw2, 18, 3, PANEL_C.card2)
 		end
-		panelText(sx + 9, tabY + 3, name, panel.stats and PANEL_C.gold or PANEL_C.dim, PANEL_S)
-		panelText(sx - 32, tabY + 5, "Tab", PANEL_C.muted, PANEL_SM)
+		panelText(sx + 9, tabY + 2, name, panel.stats and PANEL_C.gold or PANEL_C.dim, PANEL_S)
+		local hw = panelTextW("Tab", PANEL_SM)
+		panelText(sx - 5 - hw, tabY + 4, "Tab", PANEL_C.muted, PANEL_SM)
 	end
 	panelRect(px + 14, py + 62, pw - 28, 1, PANEL_C.line)
 
@@ -3945,10 +3981,25 @@ mod:AddPriorityCallback(ModCallbacks.MC_POST_RENDER, PANEL_PRIORITY, function()
 		Isaac.DebugString("[RunArchive] no file access. Launch with --luadebug, or double-click records\\export.bat")
 		return
 	end
+	-- 记一小份耗时到 records/.f8_stat（不写 Documents 下的 log.txt，避免刷盘拖慢）
+	local t0 = Isaac.GetTime()
 	writeViewerData()
+	local t1 = Isaac.GetTime()
+	local alive = false
 	if hasOs() then
+		alive = bridgeAlive()
 		openViewer()
 	end
+	local t2 = Isaac.GetTime()
+	pcall(function()
+		local sf = io.open(recordsFileAbs(".f8_stat"), "w")
+		if sf then
+			sf:write(string.format("writeMs=%d openMs=%d alive=%s at=%s",
+				math.floor(t1 - t0), math.floor(t2 - t1), tostring(alive),
+				(os.date and os.date("%H:%M:%S")) or "?"))
+			sf:close()
+		end
+	end)
 end)
 
 -- Old records stored EID localization keys ("#DARK_MATTER_NAME"); resolve them by id.

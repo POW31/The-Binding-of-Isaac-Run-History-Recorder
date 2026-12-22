@@ -32,9 +32,15 @@ try {
             $t = [System.IO.File]::GetLastWriteTimeUtc($sig).Ticks
             if ($t -ne $last) {
                 $last = $t
+                $lag = [int64](([DateTime]::UtcNow.Ticks - $t) / 10000)
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
                 if ([System.IO.File]::Exists($viewer)) {
                     Start-Process -FilePath $viewer
                 }
+                $sw.Stop()
+                try {
+                    [System.IO.File]::WriteAllText((Join-Path $dir '.f8_trace'), ("lagMs={0} startMs={1}" -f $lag, $sw.ElapsedMilliseconds))
+                } catch { }
             }
         }
         $i++
