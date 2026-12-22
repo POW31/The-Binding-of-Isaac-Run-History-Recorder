@@ -142,6 +142,7 @@ EntityType = { ENTITY_PROJECTILE = 9, ENTITY_BOMB = 4 }
 DRAW_LOG = {}
 function Vector(x, y) return { X = x, Y = y } end
 function KColor(r, g, b, a) return { R = r, G = g, B = b, A = a } end
+function Color(r, g, b, a) return { R = r, G = g, B = b, A = a } end
 function Font()
 	local f = { _loaded = false }
 	function f:Load(path) self._loaded = true; self.path = path end

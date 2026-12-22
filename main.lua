@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.20"
+local MOD_VERSION = "1.0.21"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2817,6 +2817,8 @@ local function viewerPath()
 	return abs and (abs .. "\\viewer.html") or (RECORD_DIR .. "viewer.html")
 end
 
+local viewerCacheBody = nil
+
 writeViewerData = function()
 	if not hasIo() then
 		Isaac.DebugString("[RunArchive] no file access")
@@ -2858,10 +2860,20 @@ writeViewerData = function()
 			}
 		end
 		local body = encodeJson(list)
+		if body == viewerCacheBody then
+			-- 数据没变（F8 只重新打开浏览器时不走磁盘）
+			local exists = false
+			pcall(function()
+				local rf = io.open(RECORD_DIR .. "records.js", "r")
+				if rf then exists = true; rf:close() end
+			end)
+			if exists then return end
+		end
 		local f = io.open(RECORD_DIR .. "records.js", "w")
 		if f then
 			f:write("window.RECORDS = " .. tostring(body) .. ";")
 			f:close()
+			viewerCacheBody = body
 		end
 	end)
 	if not ok then
@@ -2947,7 +2959,7 @@ end
 
 local function panelRect(x, y, w, h, col)
 	if not panel.white then return end
-	panel.white.Color = KColor(col[1], col[2], col[3], col[4] or 1)
+	panel.white.Color = Color(col[1], col[2], col[3], col[4] or 1)
 	panel.white.Scale = Vector(w / 4, h / 4)
 	panel.white:Render(Vector(x, y))
 end
@@ -3476,10 +3488,14 @@ mod:AddCallback(ModCallbacks.MC_POST_RENDER, function()
 		Isaac.DebugString("[RunArchive] no file access. Launch with --luadebug, or double-click records\\export.bat")
 		return
 	end
+	local t0 = Isaac.GetTime()
 	writeViewerData()
+	local t1 = Isaac.GetTime()
 	if hasOs() then
 		openViewer()
 	end
+	Isaac.DebugString(string.format("[RunArchive] F8 done: write=%dms open=%dms",
+		math.floor(t1 - t0), math.floor(Isaac.GetTime() - t1)))
 end)
 
 -- Old records stored EID localization keys ("#DARK_MATTER_NAME"); resolve them by id.

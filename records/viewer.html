@@ -1355,7 +1355,9 @@
 	}
 
 	renderList();
-	renderStatsPanel();
+	// 统计总览的成就遍历放到下一帧算，首屏先画出来，打开更快
+	if (window.requestAnimationFrame) requestAnimationFrame(renderStatsPanel);
+	else setTimeout(renderStatsPanel, 0);
 
 	// 抽屉：默认收起，点按钮展开；选中一局后自动收起
 	(function () {
