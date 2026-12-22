@@ -1,5 +1,14 @@
 # 更新日志
 
+## 1.0.29（2026-12-22）
+
+- **F8 卡顿真凶抓到**：1.0.28 数据是 `writeMs=4 openMs=5825 pipe=true`——传输本身已经是管道（0.1ms 级），
+  但 `openMs` 仍然 5.8 秒。原因是 `RECORD_DIR` 为相对路径时，`recordsAbsDir()` 每次都调用
+  `gameDir()`（`io.popen("cd")`，**新起 cmd.exe**）来拼绝对路径；F8 热路径上 `bridgePipeName()`、
+  `.f8_stat` 等各调一次，每次都卡上几秒。之前的 `.f8_alive`/`.f8_signal` 慢也是同一个原因，不是文件本身。
+- **修复**：`recordsAbsDir()` 结果缓存（启动时只解析一次，之后零开销）；`resolveRecordDir()` 优先验证
+  `debug.getinfo` 给的目录，命中就不再 spawn `cmd /c dir mods` 扫目录（启动更快、不再闪黑框）。
+
 ## 1.0.28（2026-12-22）
 
 - **F8 根因确认并重做通道**：1.0.27 数据（`writeMs=4 aliveMs=5602 openMs=5809`）说明卡顿来自

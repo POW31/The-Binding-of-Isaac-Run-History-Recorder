@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.28"
+local MOD_VERSION = "1.0.29"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -47,11 +47,14 @@ local function resolveRecordDir()
 	end
 	local cands = {}
 
-	-- 1) 脚本自身路径
+	-- 1) 脚本自身路径（优先直接验证，命中就不必再 spawn cmd 扫 mods 目录）
 	if type(CHUNK_SOURCE) == "string" and CHUNK_SOURCE ~= "" then
 		local src = CHUNK_SOURCE:gsub("^@", ""):gsub("\\", "/")
 		local dir = src:match("^(.*)/[^/]+$")
 		if dir and dir:lower():find("mods", 1, true) then
+			if ok(dir .. "/records/") then
+				return dir .. "/records/"
+			end
 			cands[#cands + 1] = dir .. "/records/"
 		end
 	end
@@ -2807,14 +2810,20 @@ local function gameDir()
 	return dir
 end
 
+-- 结果缓存：RECORD_DIR 是相对路径时，第一次要 popen("cd") 取游戏目录（会 spawn cmd，
+-- 可能几百毫秒到数秒）；之前 F8 每次调用都在热路径重复 spawn，这才是卡顿真凶。
+local recordsAbsCache = nil
 local function recordsAbsDir()
+	if recordsAbsCache then return recordsAbsCache end
 	local rel = RECORD_DIR:gsub("/", "\\"):gsub("\\$", "")
 	if rel:match("^%a:") or rel:sub(1, 1) == "\\" then
-		return rel                       -- debug.getinfo 给的就是绝对路径
+		recordsAbsCache = rel
+		return rel
 	end
 	local dir = gameDir()
 	if dir then
-		return dir .. "\\" .. rel
+		recordsAbsCache = dir .. "\\" .. rel
+		return recordsAbsCache
 	end
 	return nil
 end
