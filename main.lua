@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.30"
+local MOD_VERSION = "1.0.31"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -1762,7 +1762,19 @@ local function addItem(id)
 
 	for _, entry in ipairs(run.items) do
 		if entry.id == id then
-			entry.count = (entry.count or 1) + 1
+			-- 主动道具换来换去不算「拿到几次」：数量恒为 1（旧记录里已累计的也纠正回来）
+			local k = tonumber(entry.kind) or 0
+			if k == 0 then
+				pcall(function()
+					local cfg = Isaac.GetItemConfig():GetCollectible(id)
+					k = (cfg and cfg.Type) or 0
+				end)
+			end
+			if k == 3 then          -- ItemType.ITEM_ACTIVE
+				entry.count = 1
+			else
+				entry.count = (entry.count or 1) + 1
+			end
 			return
 		end
 	end
@@ -3442,12 +3454,13 @@ local function panelRowsItems(r, maxW)
 			passives[#passives + 1] = it
 		end
 	end
-	local function toCells(list, marks)
+	local function toCells(list, marks, hideCount)
 		local cells = {}
 		for _, it in ipairs(list) do
 			local name = tostring(it.name or ("#" .. tostring(it.id)))
 			local cnt = tonumber(it.count or 1) or 1
-			if cnt > 1 then name = name .. " ×" .. cnt end
+			-- 主动道具不显示次数（只显示「拿过」）；旧记录里累计的 ×N 也一并忽略
+			if not hideCount and cnt > 1 then name = name .. " ×" .. cnt end
 			cells[#cells + 1] = {
 				label = name,
 				q = tonumber(it.quality) or 0,
@@ -3466,7 +3479,7 @@ local function panelRowsItems(r, maxW)
 	end
 
 	rows[#rows + 1] = { t = "text", s = "虚线 = 非最终持有", col = PANEL_C.muted, sc = PANEL_SM, h = 14 }
-	section("主动道具（" .. #actives .. "）", toCells(actives, finalActives))
+	section("主动道具（" .. #actives .. "）", toCells(actives, finalActives, true))
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 	section("被动道具（" .. #passives .. "）", toCells(passives, finalItems))
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }

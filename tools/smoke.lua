@@ -657,3 +657,29 @@ if dur ~= 12 and dur ~= 13 then
 	error("面板停留时间应从时长里扣掉（期望约 12s，实际 " .. tostring(dur) .. "s）")
 end
 print("局内查看面板 校验通过")
+
+print("== 主动道具不累计次数 ==")
+TRIGGERED = {}
+PAUSED = false
+COLLECTIBLE_OWNED = {}
+ACTIVE_SLOTS = {}
+CHALLENGE = 0
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+for _ = 1, 2 do
+	fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 105 }, PLAYER)
+	COLLECTIBLE_OWNED[105] = 1
+	frames(20)
+end
+for _ = 1, 2 do
+	fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 122 }, PLAYER)
+	COLLECTIBLE_OWNED[122] = 1
+	frames(20)
+end
+frames(700)
+fire("MC_POST_GAME_END", true)
+local ar = newestRow(CAPTURED)
+local itemsCol = tostring(ar[20])
+if not itemsCol:find("105:.-:1:", 1) then error("主动 105 次数应恒为 1：" .. itemsCol) end
+if not itemsCol:find("122:.-:2:", 1) then error("被动 122 拿两次应记 2：" .. itemsCol) end
+print("主动道具不累计次数 校验通过")
