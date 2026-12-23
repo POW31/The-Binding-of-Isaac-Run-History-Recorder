@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.38"
+local MOD_VERSION = "1.0.39"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -3445,8 +3445,7 @@ local PANEL_C = {
 }
 
 -- panel_icons.anm2 帧序号（与 tools/build_panel_icons.js 保持一致）
--- 道具归属标记（雅各&以扫 / 堕化拉撒路双形态）：卡片名前一个字符
-local PANEL_OWNER_SHORT = { J = "雅", E = "扫", L = "生", D = "死" }
+-- 双人/双形态分栏标题颜色（雅各&以扫 / 堕化拉撒路双形态）
 local PANEL_OWNER_COLOR = {
 	J = { 0.55, 0.74, 1.00, 1 },   -- 雅各：蓝
 	E = { 0.52, 0.90, 0.64, 1 },   -- 以扫：绿
@@ -3723,26 +3722,18 @@ local function panelDrawCell(c, x, y, w, h)
 		panelDashGaps(x, y, w, h, 3, PANEL_C.panel)
 	end
 	local maxTextW = w - 14
-	local tx0 = x + 7
-	local ownerCode = tostring(c.ownerCode or "")
-	local short = PANEL_OWNER_SHORT[ownerCode]
-	if short then
-		local ow = panelTextW(short, PANEL_S)
-		panelText(tx0, y + math.floor((h - 12) / 2) - 1, short,
-			PANEL_OWNER_COLOR[ownerCode] or PANEL_C.text, PANEL_S)
-		tx0 = tx0 + ow + 4
-		maxTextW = maxTextW - ow - 4
-	end
 	local label = panelFit(c.label, maxTextW, PANEL_S)
 	-- 字体视觉上偏下 1px，这里上移让文字在卡片里真正居中
 	local ty = y + math.floor((h - 12) / 2) - 1
-	panelText(tx0, ty, label, c.col or PANEL_C.text, PANEL_S)
+	panelText(x + 7, ty, label, c.col or PANEL_C.text, PANEL_S)
 end
 
 local function panelDrawRow(row, x, y, maxW)
 	local t = row.t
 	if t == "text" then
 		panelText(x + (row.indent or 0), y, row.s, row.col or PANEL_C.text, row.sc or PANEL_S)
+	elseif t == "subhead" then
+		panelText(x + 2, y + 1, row.s, row.col or PANEL_C.dim, PANEL_S)
 	elseif t == "head" then
 		panelText(x, y + 2, row.s, PANEL_C.gold, PANEL_S)
 	elseif t == "kv" then
@@ -3906,6 +3897,42 @@ local function panelRowsRoute(r, maxW)
 	return rows
 end
 
+local PANEL_OWNER_LABELS = { J = "雅各", E = "以扫", L = "存活形态", D = "死亡形态" }
+
+local function panelOwnerOrder(cid)
+	if cid == 19 or cid == 20 then return { "J", "E" } end
+	if cid == 29 or cid == 38 then return { "L", "D" } end
+	return nil
+end
+
+-- 按归属分组：没有归属信息（普通角色或旧记录）返回 nil，保持原平铺
+local function panelOwnerGroups(list, order)
+	local hasOwner = false
+	for _, it in ipairs(list) do
+		if tostring(it.owner or "") ~= "" then hasOwner = true; break end
+	end
+	if not hasOwner then return nil end
+	local buckets, seen = {}, {}
+	for _, it in ipairs(list) do
+		local code = tostring(it.owner or "")
+		if not buckets[code] then buckets[code] = {}; seen[#seen + 1] = code end
+		buckets[code][#buckets[code] + 1] = it
+	end
+	local groups, used = {}, {}
+	for _, code in ipairs(order or {}) do
+		if buckets[code] and #buckets[code] > 0 then
+			groups[#groups + 1] = { code = code, list = buckets[code] }
+			used[code] = true
+		end
+	end
+	for _, code in ipairs(seen) do
+		if not used[code] and buckets[code] and #buckets[code] > 0 then
+			groups[#groups + 1] = { code = code, list = buckets[code] }
+		end
+	end
+	return groups
+end
+
 local function panelRowsItems(r, maxW)
 	local rows = {}
 	local finalItems = panelIdSet(r.finalItems)
@@ -3931,53 +3958,41 @@ local function panelRowsItems(r, maxW)
 				label = name,
 				q = tonumber(it.quality) or 0,
 				final = marks[tonumber(it.id) or -1] == true,
-				ownerCode = tostring(it.owner or ""),
 			}
 		end
 		return cells
 	end
-	local function section(title, cells)
-		rows[#rows + 1] = { t = "head", s = title, h = 20 }
-		if #cells == 0 then
+
+	local cid = tonumber(r.charId) or 0
+	local order = panelOwnerOrder(cid)
+	-- 一个栏目（主动/被动/饰品）：双人/双形态先按角色分栏（如「雅各（2）」再「以扫（1）」），
+	-- 每张卡片不再单独标归属；没有归属信息则平铺展示
+	local function section(title, list, marks, hideCount)
+		rows[#rows + 1] = { t = "head", s = title .. "（" .. #list .. "）", h = 20 }
+		if #list == 0 then
 			rows[#rows + 1] = { t = "text", s = "无", col = PANEL_C.muted, h = 16, indent = 2 }
+			return
+		end
+		local groups = panelOwnerGroups(list, order)
+		if groups then
+			for _, g in ipairs(groups) do
+				local label = PANEL_OWNER_LABELS[g.code] or (g.code == "" and "其他" or g.code)
+				rows[#rows + 1] = { t = "subhead", s = label .. "（" .. #g.list .. "）",
+					col = PANEL_OWNER_COLOR[g.code] or PANEL_C.dim, h = 18 }
+				appendCards(rows, toCells(g.list, marks, hideCount), 3, 6, 18)
+			end
 		else
-			appendCards(rows, cells, 3, 6, 18)
+			appendCards(rows, toCells(list, marks, hideCount), 3, 6, 18)
 		end
 	end
 
-	local legend = "虚线 = 非最终持有"
-	local cid = tonumber(r.charId) or 0
-	local hasOwner = false
-	for _, it in ipairs(r.items or {}) do
-		if tostring(it.owner or "") ~= "" then hasOwner = true; break end
-	end
-	if not hasOwner then
-		for _, t in ipairs(r.trinkets or {}) do
-			if tostring(t.owner or "") ~= "" then hasOwner = true; break end
-		end
-	end
-	if hasOwner then
-		if cid == 19 or cid == 20 then
-			legend = legend .. "   雅=雅各 扫=以扫"
-		elseif cid == 29 or cid == 38 then
-			legend = legend .. "   生=存活形态 死=死亡形态"
-		end
-	end
-	rows[#rows + 1] = { t = "text", s = legend, col = PANEL_C.muted, sc = PANEL_SM, h = 17 }
-	section("主动道具（" .. #actives .. "）", toCells(actives, finalActives, true))
+	rows[#rows + 1] = { t = "text", s = "虚线 = 非最终持有", col = PANEL_C.muted, sc = PANEL_SM, h = 17 }
+	section("主动道具", actives, finalActives, true)
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 	-- 堕化以撒（21）道具栏反复交换：旧记录里的 ×N 次数也不显示（次数恒为 1）
-	local hidePassiveCount = tonumber(r.charId) == 21
-	section("被动道具（" .. #passives .. "）", toCells(passives, finalItems, hidePassiveCount))
+	section("被动道具", passives, finalItems, cid == 21)
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
-
-	local trinketCells = {}
-	for _, t in ipairs(r.trinkets or {}) do
-		local name = tostring(t.name or ("#" .. tostring(t.id)))
-		trinketCells[#trinketCells + 1] = { label = name, final = finalTrinkets[tonumber(t.id) or -1] == true,
-			ownerCode = tostring(t.owner or "") }
-	end
-	section("饰品（" .. #trinketCells .. "）", trinketCells)
+	section("饰品", r.trinkets or {}, finalTrinkets, true)
 	return rows
 end
 
@@ -4400,6 +4415,8 @@ local function panelRender()
 	panelText(px + 14, py + 11, "对局档案", PANEL_C.gold, PANEL_S)
 	local tw = panelTextW("对局档案", PANEL_S)
 	panelText(px + 14 + tw + 8, py + 12, "RUN ARCHIVE", PANEL_C.muted, PANEL_SM)
+	local runW = panelTextW("RUN ARCHIVE", PANEL_SM)
+	panelText(px + 14 + tw + 8 + runW + 8, py + 12, "（打开网页版查看独特成就！）", PANEL_C.dim, PANEL_SM)
 
 	if panel.stats then
 		panel.clickL, panel.clickR = nil, nil
@@ -4483,7 +4500,7 @@ local function panelRender()
 	-- ===== 页脚操作提示 =====
 	panelRect(px + 14, py + ph - 19, pw - 28, 1, PANEL_C.line)
 	panelText(px + 14, py + ph - 15,
-		"A / D 切栏目    Tab 统计    W / S 滚动    ← / → 换对局    F7 / Esc 关闭", PANEL_C.muted, PANEL_SM)
+		"A/D 栏目   Tab 统计   W/S 滚动   ←→ 换对局   F7/Esc 关闭", PANEL_C.muted, PANEL_SM)
 end
 
 -- 打开面板时受伤 / 切层 / 结算 / 退出立即关闭，避免角色被锁住

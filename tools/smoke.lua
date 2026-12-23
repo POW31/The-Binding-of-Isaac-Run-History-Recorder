@@ -567,7 +567,7 @@ if HUD_VISIBLE ~= false then error("打开面板应隐藏 HUD") end
 local log = table.concat(DRAW_LOG, "|")
 if not log:find("对局档案", 1, true) then error("面板标题没渲染：" .. log:sub(1, 160)) end
 if not log:find("RUN ARCHIVE", 1, true) then error("面板副标没渲染") end
-for _, word in ipairs({ "概览", "路线", "道具", "统计", "伤害", "射速", "种子", "时长", "A / D 切栏目" }) do
+for _, word in ipairs({ "概览", "路线", "道具", "统计", "伤害", "射速", "种子", "时长", "A/D 栏目", "打开网页版查看独特成就" }) do
 	if not log:find(word, 1, true) then error("概览页缺少内容：" .. word) end
 end
 if log:find("击败 Boss", 1, true) or log:find("颗", 1, true) then

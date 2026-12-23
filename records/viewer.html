@@ -127,11 +127,11 @@
 		color: #f5c542; font-size: 12px; white-space: nowrap;
 	}
 	.item .final.lost { background: rgba(154, 154, 176, .12); color: var(--dim); }
-	.item .owner { font-size: 11px; padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,.07); letter-spacing: .5px; }
-	.item .owner.own-J { color: #8cbcff; }
-	.item .owner.own-E { color: #85e6a4; }
-	.item .owner.own-L { color: #ffd27a; }
-	.item .owner.own-D { color: #c8a2ff; }
+	.k.sub { margin: 10px 0 4px; font-size: 13px; letter-spacing: .5px; }
+	.k.sub.own-J { color: #8cbcff; }
+	.k.sub.own-E { color: #85e6a4; }
+	.k.sub.own-L { color: #ffd27a; }
+	.k.sub.own-D { color: #c8a2ff; }
 	.item.q1 { border-color: #4caf50; box-shadow: 0 0 6px rgba(76,175,80,.35); }
 	.item.q2 { border-color: #4a90e2; box-shadow: 0 0 6px rgba(74,144,226,.35); }
 	.item.q3 { border-color: #a855f7; box-shadow: 0 0 8px rgba(168,85,247,.45); }
@@ -965,12 +965,34 @@
 	function ownerLabel(code) {
 		return { J: "雅各", E: "以扫", L: "存活形态", D: "死亡形态" }[code] || "";
 	}
-	function ownerBadge(code) {
-		var lbl = ownerLabel(code);
-		if (!lbl) return null;
-		var s = el("span", "owner own-" + code, lbl);
-		s.title = "归属：" + lbl;
-		return s;
+	// 双人/双形态：按归属分组展示（道具、主动、饰品通用）；普通角色返回 null
+	function ownerOrderFor(charId) {
+		var id = Number(charId);
+		if (id === 19 || id === 20) return ["J", "E"];
+		if (id === 29 || id === 38) return ["L", "D"];
+		return null;
+	}
+	function groupByOwner(list, order) {
+		var arr = list || [];
+		var hasOwner = arr.some(function (x) { return x && x.owner; });
+		if (!hasOwner) return null;
+		var buckets = {}, seen = [];
+		arr.forEach(function (x) {
+			var c = (x && x.owner) || "";
+			if (!buckets[c]) { buckets[c] = []; seen.push(c); }
+			buckets[c].push(x);
+		});
+		var groups = [], used = {};
+		(order || []).forEach(function (c) {
+			if (buckets[c] && buckets[c].length) {
+				groups.push({ code: c, list: buckets[c] });
+				used[c] = true;
+			}
+		});
+		seen.forEach(function (c) {
+			if (!used[c] && buckets[c] && buckets[c].length) groups.push({ code: c, list: buckets[c] });
+		});
+		return groups;
 	}
 
 	function renderDetail(raw) {
@@ -1101,25 +1123,43 @@
 			d.appendChild(el("div", "killer", kname));
 		}
 
+		// 双人/双形态：道具/主动/饰品按归属分栏（先雅各再以扫 / 先存活再死亡），卡片不再逐个标归属
+		var ownerOrd = ownerOrderFor(r.charId);
+		function ownerSubHead(code, n) {
+			var lbl = ownerLabel(code) || (code === "" ? "其他" : code);
+			return el("div", "k sub own-" + (code || "other"), lbl + "（" + n + "）");
+		}
+		function appendGrouped(host, list, renderOne) {
+			var groups = groupByOwner(list, ownerOrd);
+			if (!groups) {
+				var box = el("div", "items");
+				list.forEach(function (x) { box.appendChild(renderOne(x)); });
+				host.appendChild(box);
+				return;
+			}
+			groups.forEach(function (g) {
+				host.appendChild(ownerSubHead(g.code, g.list.length));
+				var box = el("div", "items");
+				g.list.forEach(function (x) { box.appendChild(renderOne(x)); });
+				host.appendChild(box);
+			});
+		}
+
 		if ((r.trinkets || []).length) {
 			d.appendChild(el("div", "k", "饰品（" + r.trinkets.length + "）"));
-			var tks = el("div", "items");
-			r.trinkets.forEach(function (tr) {
+			appendGrouped(d, r.trinkets, function (tr) {
 				var box = el("span", "item");
 				var img = el("img");
 				img.src = ico("trinket_" + tr.id);
 				img.alt = "";
 				img.onerror = function () { img.style.display = "none"; };
 				box.appendChild(img);
-				var trOwn = ownerBadge(tr.owner);
-				if (trOwn) box.appendChild(trOwn);
 				box.appendChild(el("span", null, tr.name));
 				if (r.finalTrinkets.indexOf(Number(tr.id)) >= 0) {
 					box.appendChild(el("span", "final", "最终持有"));
 				}
-				tks.appendChild(box);
+				return box;
 			});
-			d.appendChild(tks);
 		}
 
 		// 道具 = 被动（不含主动）；主动单独一段，顺序：道具 → 主动 → 成就
@@ -1128,48 +1168,45 @@
 		var passives = allItems.filter(function (i) { return Number(i.kind) !== 3; });
 
 		d.appendChild(el("div", "k", "道具（" + passives.length + "）"));
-		var items = el("div", "items");
-		passives.forEach(function (it) {
-			var box = el("span", "item q" + (Number(it.quality) || 0));
-			var img = el("img");
-			img.src = ico(String(it.id));
-			img.alt = "";
-			img.onerror = function () { img.style.display = "none"; };
-			box.appendChild(img);
-			var pOwn = ownerBadge(it.owner);
-			if (pOwn) box.appendChild(pOwn);
-			box.appendChild(el("span", null, it.name + (it.count > 1 ? " x" + it.count : "")));
-			// 被动道具不标「最终持有」，只把结算时已经不在身上的标成「非最终持有」
-			// （老的残缺记录没有 finalItems，就无法判断，不标）
-			if (r.finalItems.length && r.finalItems.indexOf(Number(it.id)) < 0) {
-				var lost = el("span", "final lost", "非最终持有");
-				lost.title = "拾取过，但结算时已不在身上（被洗掉 / 消耗 / 丢弃）";
-				box.appendChild(lost);
-			}
-			items.appendChild(box);
-		});
-		if (!passives.length) items.appendChild(el("span", "empty", "无"));
-		d.appendChild(items);
+		if (!passives.length) {
+			var emptyBox = el("div", "items");
+			emptyBox.appendChild(el("span", "empty", "无"));
+			d.appendChild(emptyBox);
+		} else {
+			appendGrouped(d, passives, function (it) {
+				var box = el("span", "item q" + (Number(it.quality) || 0));
+				var img = el("img");
+				img.src = ico(String(it.id));
+				img.alt = "";
+				img.onerror = function () { img.style.display = "none"; };
+				box.appendChild(img);
+				box.appendChild(el("span", null, it.name + (it.count > 1 ? " x" + it.count : "")));
+				// 被动道具不标「最终持有」，只把结算时已经不在身上的标成「非最终持有」
+				// （老的残缺记录没有 finalItems，就无法判断，不标）
+				if (r.finalItems.length && r.finalItems.indexOf(Number(it.id)) < 0) {
+					var lost = el("span", "final lost", "非最终持有");
+					lost.title = "拾取过，但结算时已不在身上（被洗掉 / 消耗 / 丢弃）";
+					box.appendChild(lost);
+				}
+				return box;
+			});
+		}
 
 		if (actives.length) {
 			d.appendChild(el("div", "k", "主动道具（" + actives.length + "）"));
-			var abox = el("div", "items");
-			actives.forEach(function (it) {
+			appendGrouped(d, actives, function (it) {
 				var b = el("span", "item q" + (Number(it.quality) || 0));
 				var im = el("img");
 				im.src = ico(String(it.id));
 				im.alt = "";
 				im.onerror = function () { im.style.display = "none"; };
 				b.appendChild(im);
-				var aOwn = ownerBadge(it.owner);
-				if (aOwn) b.appendChild(aOwn);
 				b.appendChild(el("span", null, it.name));
 				if (r.finalActives.indexOf(Number(it.id)) >= 0) {
 					b.appendChild(el("span", "final", "最终持有"));
 				}
-				abox.appendChild(b);
+				return b;
 			});
-			d.appendChild(abox);
 		}
 
 		var achHost = el("div");
