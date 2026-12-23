@@ -145,6 +145,24 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 			}
 		}
 	}
+	# 第 43 列：重掷历史（每次重掷用 & 分隔，每次是 | 分隔的 item chunk；kind=9 是饰品）
+	$rerollLog = @()
+	if ($f.Count -ge 43 -and $f[42]) {
+		foreach ($seg in $f[42].Split("&")) {
+			if (-not $seg) { continue }
+			$entry = @()
+			foreach ($chunk in $seg.Split("|")) {
+				$p = $chunk.Split(":")
+				if ($p.Count -ge 3) {
+					$q = 0; if ($p.Count -ge 4) { $q = [int]$p[3] }
+					$k = 0; if ($p.Count -ge 5) { $k = [int]$p[4] }
+					$ow = ""; if ($p.Count -ge 6) { $ow = [string]$p[5] }
+					$entry += [pscustomobject]@{ id = [int]$p[0]; name = $p[1]; count = [int]$p[2]; quality = $q; kind = $k; owner = $ow }
+				}
+			}
+			if ($entry.Count -gt 0) { $rerollLog += ,$entry }
+		}
+	}
 
 	$runs += [pscustomobject]@{
 		time     = $f[0]
@@ -181,6 +199,7 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 		finalTrinkets = $finalTrinkets
 		finalActives = $finalActives
 		finalItems = $finalItems
+		rerollLog = $rerollLog
 	}
 }
 
@@ -283,6 +302,12 @@ foreach ($r in $runs) {
 	foreach ($it in $r.items) { $needed[[string]$it.id] = 1 }
 	foreach ($t in $r.trinkets) { $needed["trinket_" + [string]$t.id] = 1 }
 	foreach ($b in $r.bosses) { if ($b.type) { $needed["boss_" + [string]$b.type] = 1 } }
+	foreach ($e in $r.rerollLog) {
+		foreach ($it in $e) {
+			if ([int]$it.kind -eq 9) { $needed["trinket_" + [string]$it.id] = 1 }
+			else { $needed[[string]$it.id] = 1 }
+		}
+	}
 }
 
 $iconPairs = @()

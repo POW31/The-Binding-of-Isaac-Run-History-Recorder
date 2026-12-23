@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.40"
+local MOD_VERSION = "1.0.41"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -248,6 +248,8 @@ local finalizeRun       -- forward declaration: POST_GAME_STARTED (中断) uses 
 local captureSnapshot   -- forward declaration: POST_UPDATE / PRE_GAME_EXIT use it before its body
 local pendingPickups    -- forward declaration: beginRun clears pending pickup queue (holds player refs)
 local panel             -- forward declaration: finalizeRun subtracts time spent in the F7 panel
+local checkReroll       -- forward declaration: POST_UPDATE calls it after each snapshot
+local rerollPendingFrames = 0   -- MC_USE_ITEM 用了 D4 / D100 / D Infinity 之后的窗口（帧）
 
 -- 名字要进 TSV：制表符/换行/分隔符会把行结构撑坏，统一压平
 local function flat(text)
@@ -341,6 +343,22 @@ local function serialize()
 			.. "\t" .. flat(r.seedStr or "")
 			.. "\t" .. flat(r.altName or "")
 			.. "\t" .. flat(packAltStats(r.altStats))
+			.. "\t" .. (function()
+				-- 第 43 列：重掷历史（每次重掷的记录用 & 分隔，条目用 | 分隔的 item chunk）
+				local segs = {}
+				for _, entry in ipairs(r.rerollLog or {}) do
+					local chunks = {}
+					for _, it in ipairs(entry) do
+						local chunk = tostring(it.id) .. ":" .. (flat(it.name):gsub("&", " ")) .. ":" .. tostring(it.count or 1)
+							.. ":" .. tostring(it.quality or 0) .. ":" .. tostring(it.kind or 0)
+						local owner = tostring(it.owner or "")
+						if owner ~= "" then chunk = chunk .. ":" .. owner end
+						chunks[#chunks + 1] = chunk
+					end
+					segs[#segs + 1] = table.concat(chunks, "|")
+				end
+				return table.concat(segs, "&")
+			end)()
 	end
 	return table.concat(lines, "\n")
 end
@@ -357,6 +375,38 @@ local stateSanitized = false   -- 读档时清掉了旧版假道具，需要回�
 
 local function isBogusItemName(id, name)
 	return name == ("道具" .. tostring(id))
+end
+
+-- 道具 chunk 解析（items 列 / 重掷列共用）：id:name:count:quality:kind[:owner]
+local function parseItemChunk(chunk)
+	local id, name, count, quality, kind, owner = chunk:match("^(%-?%d+):(.-):(%d+):(%d+):(%d+):([%a]+)$")
+	if not id then
+		id, name, count, quality, kind = chunk:match("^(%-?%d+):(.-):(%d+):(%d+):(%d+)$")
+	end
+	if not id then
+		id, name, count, quality = chunk:match("^(%-?%d+):(.-):(%d+):(%d+)$")
+	end
+	if not id then
+		id, name, count = chunk:match("^(%-?%d+):(.-):(%d+)$")
+	end
+	if not id then return nil end
+	return { id = tonumber(id), name = name, count = tonumber(count) or 1,
+		quality = tonumber(quality) or 0, kind = tonumber(kind) or 0,
+		owner = tostring(owner or "") }
+end
+
+-- 第 43 列：重掷历史。每次重掷用 & 分隔，每次是 | 分隔的道具 chunk
+local function parseRerollLog(raw)
+	local log = {}
+	for seg in tostring(raw or ""):gmatch("[^&]+") do
+		local entry = {}
+		for chunk in seg:gmatch("[^|]+") do
+			local it = parseItemChunk(chunk)
+			if it then entry[#entry + 1] = it end
+		end
+		if #entry > 0 then log[#log + 1] = entry end
+	end
+	return log
 end
 
 local function deserialize(data)
@@ -488,6 +538,7 @@ local function deserialize(data)
 					seedStr = f[40] or "",
 					altName = f[41] or "",
 					altStats = unpackAltStats(f[42] or ""),
+					rerollLog = parseRerollLog(f[43] or ""),
 					forms = (function()
 						local list = {}
 						for seg in (f[31] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
@@ -840,6 +891,7 @@ local function beginRun()
 		items = {},
 		trinkets = {},
 		bosses = {},
+		rerollLog = {},
 		_needFloor = true,
 		_floorDelay = 10,
 	}
@@ -2594,6 +2646,9 @@ end
 mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 	refreshEnabled()
 	flushPickups()
+	if rerollPendingFrames > 0 then
+		rerollPendingFrames = rerollPendingFrames - 1
+	end
 	if not run or not state.enabled then
 		return
 	end
@@ -2603,6 +2658,7 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 	if not run.snap or frame - (run.snapFrame or 0) >= 15 then
 		run.snap = captureSnapshot(Isaac.GetPlayer(0))
 		run.snapFrame = frame
+		checkReroll(run.snap)   -- 持有集合大幅变化 / 主动道具刚好用了 D4 之类 → 记一次重掷
 	end
 	pushRoute()
 	local room = Game():GetRoom()
@@ -3012,6 +3068,108 @@ captureSnapshot = function(player, ghostHint)
 	return snap
 end
 
+-- ==================== 重掷（D4 / D100 / 堕化伊甸 / 骰子房 / Missing No…） ====================
+-- 重掷会把身上持有的道具整批换掉（不是玩家主动放弃）。
+-- 局内面板展示不下历史，所以这里只记：重掷次数 + 每次重掷后的持有结果（rerollLog）；
+-- 被换掉的旧条目从「拿过的道具」列表里折叠掉（各平台一致：面板只提示去网页版看）。
+-- 判定：① 刚用过 D4(284) / D100(283) / D Infinity(489) 的短窗口内持有集合有变化；
+--       ② 通用兜底：快照前后持有集合「消失 ≥2 且 新增 ≥2」（骰子房 / Missing No / 堕化伊甸受伤等）；
+--       ③ 堕化伊甸（30）：受伤重掷时可能只剩 1 个道具，消失 ≥1 且 新增 ≥1 即算。
+-- 雅各&以扫 / 堕化拉撒路 的双人/双形态切换也会让集合大变，不用 ② 兜底（只认 ①）。
+local function isDualRerollSkip(ptype)
+	return ptype == DUAL_JACOB or ptype == DUAL_ESAU
+		or ptype == TYPE_TAINTED_LAZARUS or ptype == TYPE_DEAD_TAINTED_LAZARUS
+end
+
+local function rerollEntryOf(id, owner, trinket)
+	if trinket then
+		return { id = id, name = trinketName(id), count = 1, quality = 0, kind = 9, owner = tostring(owner or "") }
+	end
+	local quality, kind = 0, 0
+	local cfg = collectibleConfig(id)
+	if cfg then
+		quality = tonumber(cfg.Quality) or 0
+		kind = tonumber(cfg.Type) or 0
+	end
+	return { id = id, name = itemName(id), count = 1, quality = quality, kind = kind, owner = tostring(owner or "") }
+end
+
+local function recordReroll(snap)
+	if not run then return end
+	local curItems, curTrinkets = {}, {}
+	for _, id in ipairs(snap.finalItems or {}) do curItems[id] = true end
+	for _, id in ipairs(snap.finalActives or {}) do curItems[id] = true end
+	for _, id in ipairs(snap.finalTrinkets or {}) do curTrinkets[id] = true end
+
+	run.rerollLog = run.rerollLog or {}
+	local entry = {}
+	for _, id in ipairs(snap.finalActives or {}) do
+		entry[#entry + 1] = rerollEntryOf(id, snap.activeOwners and snap.activeOwners[id], false)
+	end
+	for _, id in ipairs(snap.finalItems or {}) do
+		entry[#entry + 1] = rerollEntryOf(id, snap.itemOwners and snap.itemOwners[id], false)
+	end
+	for _, id in ipairs(snap.finalTrinkets or {}) do
+		entry[#entry + 1] = rerollEntryOf(id, snap.trinketOwners and snap.trinketOwners[id], true)
+	end
+	run.rerollLog[#run.rerollLog + 1] = entry
+
+	-- 折叠：被重掷换掉的旧道具从「拿过的道具」里移除（历史看 rerollLog）
+	local kept = {}
+	for _, it in ipairs(run.items or {}) do
+		local id = tonumber(it.id) or 0
+		if id >= 1000000000 or curItems[id] then kept[#kept + 1] = it end
+	end
+	run.items = kept
+	local keptT = {}
+	for _, t in ipairs(run.trinkets or {}) do
+		if curTrinkets[tonumber(t.id) or -1] then keptT[#keptT + 1] = t end
+	end
+	run.trinkets = keptT
+	rerollPendingFrames = 0
+end
+
+checkReroll = function(snap)
+	if not run or not snap then return end
+	local curItems, curTrinkets = {}, {}
+	for _, id in ipairs(snap.finalItems or {}) do curItems[id] = true end
+	for _, id in ipairs(snap.finalActives or {}) do curItems[id] = true end
+	for _, id in ipairs(snap.finalTrinkets or {}) do curTrinkets[id] = true end
+	local prevItems = run.rerollPrevItems
+	local prevTrinkets = run.rerollPrevTrinkets
+	if prevItems then
+		local goneI, addI = 0, 0
+		for id in pairs(prevItems) do if not curItems[id] then goneI = goneI + 1 end end
+		for id in pairs(curItems) do if not prevItems[id] then addI = addI + 1 end end
+		local goneT, addT = 0, 0
+		for id in pairs(prevTrinkets or {}) do if not curTrinkets[id] then goneT = goneT + 1 end end
+		for id in pairs(curTrinkets) do if not (prevTrinkets or {})[id] then addT = addT + 1 end end
+		local changed = goneI + addI + goneT + addT
+		local ptype = tonumber(snap.ptype) or 0
+		local reroll = false
+		if rerollPendingFrames > 0 and changed >= 1 then
+			reroll = true
+		elseif not isDualRerollSkip(ptype) and goneI >= 2 and addI >= 2 then
+			reroll = true
+		elseif ptype == 30 and goneI >= 1 and addI >= 1 then      -- 堕化伊甸
+			reroll = true
+		end
+		if reroll then
+			recordReroll(snap)
+		end
+	end
+	run.rerollPrevItems = curItems
+	run.rerollPrevTrinkets = curTrinkets
+end
+
+mod:AddCallback(ModCallbacks.MC_USE_ITEM, function(_, itemId, rng, player, flags, activeItem, isFirstTime)
+	local id = tonumber(itemId) or 0
+	if id == 284 or id == 283 or id == 489 then    -- D4 / D100 / D Infinity：接下来可能整批重掷
+		rerollPendingFrames = 45
+	end
+	return nil
+end)
+
 finalizeRun = function(result)
 	if not run or not state.enabled then
 		return
@@ -3292,6 +3450,8 @@ writeViewerData = function()
 				finalTrinkets = r.finalTrinkets or {},
 				finalActives = r.finalActives or {},
 				finalItems = r.finalItems or {},
+				rerolls = (r.rerollLog and #r.rerollLog) or 0,
+				rerollLog = r.rerollLog or {},
 			}
 		end
 		local body = encodeJson(list)
@@ -3624,6 +3784,25 @@ local function panelFit(text, maxW, scale)
 		chars[#chars] = nil
 	end
 	return table.concat(chars) .. "…"
+end
+
+-- 按宽度把整段文字折成多行（提示语用，不截断）
+local function panelWrapLines(text, maxW, scale)
+	scale = scale or PANEL_S
+	local lines, cur = {}, ""
+	for _, ch in ipairs(panelChars(text)) do
+		if ch == "\n" then
+			lines[#lines + 1] = cur
+			cur = ""
+		elseif cur ~= "" and panelTextW(cur .. ch, scale) > maxW then
+			lines[#lines + 1] = cur
+			cur = ch
+		else
+			cur = cur .. ch
+		end
+	end
+	if cur ~= "" then lines[#lines + 1] = cur end
+	return lines
 end
 
 -- 「12月22日第3局」（不写「今日」）
@@ -3987,12 +4166,24 @@ local function panelRowsItems(r, maxW)
 	end
 
 	rows[#rows + 1] = { t = "text", s = "虚线 = 非最终持有", col = PANEL_C.muted, sc = PANEL_SM, h = 17 }
+	local rerolls = (r.rerollLog and #r.rerollLog) or 0
+	if rerolls > 0 then
+		rows[#rows + 1] = { t = "text", s = "本局重掷 " .. tostring(rerolls) .. " 次", col = PANEL_C.dim, sc = PANEL_SM, h = 17 }
+	end
 	section("主动道具", actives, finalActives, true)
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 	-- 堕化以撒（21）道具栏反复交换：旧记录里的 ×N 次数也不显示（次数恒为 1）
 	section("被动道具", passives, finalItems, cid == 21)
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 	section("饰品", r.trinkets or {}, finalTrinkets, true)
+	if rerolls > 0 then
+		-- 重掷历史只放网页版（局内空间有限，折叠展示）
+		rows[#rows + 1] = { t = "text", s = "", h = 8 }
+		local tip = "鉴于空间有限，若需要查看本局重掷道具的历史，\n请打开 /mod/RunArchive/records/export.bat 查看详情"
+		for _, line in ipairs(panelWrapLines(tip, maxW)) do
+			rows[#rows + 1] = { t = "text", s = line, col = PANEL_C.muted, h = 16 }
+		end
+	end
 	return rows
 end
 
@@ -4562,6 +4753,14 @@ local function fixRecordNames()
 			if type(t.name) == "string" and t.name:sub(1, 1) == "#" then
 				t.name = trinketName(t.id)
 				changed = true
+			end
+		end
+		for _, entry in ipairs(r.rerollLog or {}) do
+			for _, it in ipairs(entry) do
+				if type(it.name) == "string" and it.name:sub(1, 1) == "#" then
+					it.name = (tonumber(it.kind) == 9) and trinketName(it.id) or itemName(it.id)
+					changed = true
+				end
 			end
 		end
 	end

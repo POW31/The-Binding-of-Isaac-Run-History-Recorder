@@ -136,6 +136,17 @@
 	.item.q2 { border-color: #4a90e2; box-shadow: 0 0 6px rgba(74,144,226,.35); }
 	.item.q3 { border-color: #a855f7; box-shadow: 0 0 8px rgba(168,85,247,.45); }
 	.item.q4 { border-color: #f5c542; box-shadow: 0 0 10px rgba(245,197,66,.55); }
+	/* 重掷历史：默认折叠只显示次数，展开后按【第X次道具重掷】列每次的结果 */
+	.reroll-box { margin: 6px 0 10px; }
+	.reroll-head {
+		cursor: pointer; list-style: none; user-select: none;
+		display: inline-block; padding: 4px 10px; border: 1px solid var(--line);
+		background: #171722; color: var(--dim); font-size: 15px;
+	}
+	.reroll-head::-webkit-details-marker { display: none; }
+	.reroll-head::before { content: "▸ "; }
+	.reroll-box[open] > .reroll-head::before { content: "▾ "; }
+	.reroll-sub { color: var(--dim); font-size: 14px; margin: 10px 0 2px; letter-spacing: .5px; }
 	.stats { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0 10px; }
 	.stats.alt { opacity: .72; margin-top: -4px; }
 	.stats.alt .alt-tag { color: var(--dim); font-size: 13px; align-self: center; margin-right: -8px; }
@@ -517,6 +528,10 @@
 			});
 		}
 		var altStats = (r.altStats && typeof r.altStats === "object") ? r.altStats : null;
+		// 重掷历史（D4 / D100 / 堕化伊甸受伤…）：数组的数组，每次是重掷后的持有结果
+		var rerollLog = asArr(r.rerollLog).map(function (entry) {
+			return asArr(entry).map(function (it) { return Object.assign({}, it); });
+		}).filter(function (entry) { return entry.length > 0; });
 		return {
 			time: r.time, date: r.date, day: r.day,
 			charId: r.charId, startChar: r.startChar, char: r.char,
@@ -529,6 +544,7 @@
 			finalTrinkets: asArr(r.finalTrinkets).map(Number),
 			finalActives: keepFinal(r.finalActives, false),
 			finalItems: keepFinal(r.finalItems, true),
+			rerollLog: rerollLog,
 			altName: r.altName || "",
 			altStats: altStats,
 			stats: r.stats || {}
@@ -1207,6 +1223,30 @@
 				}
 				return b;
 			});
+		}
+
+		// 重掷历史（D4 / D100 / 堕化伊甸…）：默认折叠只显示次数，展开看每次重掷后的持有结果
+		if ((r.rerollLog || []).length) {
+			var rerollBox = el("details", "reroll-box");
+			rerollBox.appendChild(el("summary", "reroll-head", "本局重掷 " + r.rerollLog.length + " 次（点击展开）"));
+			r.rerollLog.forEach(function (entry, idx) {
+				rerollBox.appendChild(el("div", "reroll-sub", "【第" + (idx + 1) + "次道具重掷】"));
+				var box = el("div", "items");
+				entry.forEach(function (it) {
+					var isTrinket = Number(it.kind) === 9;
+					var b = el("span", "item" + (isTrinket ? "" : " q" + (Number(it.quality) || 0)));
+					var im = el("img");
+					im.src = ico(isTrinket ? ("trinket_" + it.id) : String(it.id));
+					im.alt = "";
+					im.onerror = function () { im.style.display = "none"; };
+					b.appendChild(im);
+					b.appendChild(el("span", null, it.name));
+					box.appendChild(b);
+				});
+				if (!entry.length) box.appendChild(el("span", "empty", "无"));
+				rerollBox.appendChild(box);
+			});
+			d.appendChild(rerollBox);
 		}
 
 		var achHost = el("div");

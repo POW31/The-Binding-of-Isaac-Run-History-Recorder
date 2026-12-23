@@ -919,3 +919,123 @@ if not tsv:find("以扫", 1, true) or not tsv:find("7.0,2.5,6.5,1.00,1.00,0.0,6,
 	error("读档后 altName/altStats 应保留：" .. tsv)
 end
 print("旧记录假道具清理 校验通过")
+
+-- 前面多次 dofile 过 main.lua，旧实例的回调还挂在 callbacks 上；先清空回调表再重载一个干净实例
+for k in pairs(callbacks) do callbacks[k] = nil end
+dofile(MOD_PATH)
+
+print("== 重掷记录：D4 ==")
+COLLECTIBLE_OWNED = {}
+PLAYER._owned = nil; PLAYER._trinkets = nil; PLAYER._actives = nil; PLAYER._twin = nil
+TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
+PLAYER._type = 7; CHALLENGE = 0
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+-- 先捡两个道具（碰撞入 items）
+fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 1 }, PLAYER)
+COLLECTIBLE_OWNED[1] = 1
+frames(20)
+fire("MC_PRE_PICKUP_COLLISION", { Variant = 100, SubType = 2 }, PLAYER)
+COLLECTIBLE_OWNED[2] = 1
+frames(20)
+-- 使用 D4 → 两个被动被整批换成 3、4
+fire("MC_USE_ITEM", 284, nil, PLAYER, 0, {}, true)
+COLLECTIBLE_OWNED = { [3] = 1, [4] = 1 }
+frames(20)
+frames(700)
+fire("MC_POST_GAME_END", true)
+local function colIds(col)
+	local set = {}
+	for chunk in tostring(col):gmatch("[^|]+") do
+		local cid = tonumber(chunk:match("^(%-?%d+):"))
+		if cid then set[cid] = true end
+	end
+	return set
+end
+local rr = newestRow(CAPTURED)
+local rids = colIds(rr[20])
+if rids[1] or rids[2] then error("重掷前的旧道具应被折叠出 items：" .. tostring(rr[20])) end
+if not rids[3] or not rids[4] then error("重掷后最终持有的 3、4 应补进 items：" .. tostring(rr[20])) end
+local rlog = tostring(rr[43] or "")
+if rlog == "" then error("D4 重掷应写入第 43 列") end
+local rlogIds = colIds(rlog)
+if not rlogIds[3] or not rlogIds[4] then error("重掷记录应含重掷后的 3、4：" .. rlog) end
+if rlogIds[1] or rlogIds[2] then error("重掷记录不应含旧的 1、2：" .. rlog) end
+if rlog:find("&", 1, true) then error("本局应只记 1 次重掷：" .. rlog) end
+print("D4 重掷 校验通过")
+
+print("== 重掷记录：堕化伊甸 ==")
+COLLECTIBLE_OWNED = {}
+PLAYER._owned = nil; PLAYER._trinkets = nil; PLAYER._actives = nil; PLAYER._twin = nil
+TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
+PLAYER._type = 30; CHALLENGE = 0
+COLLECTIBLE_OWNED = { [5] = 1, [6] = 1 }
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+COLLECTIBLE_OWNED = { [7] = 1, [8] = 1 }   -- 受伤重掷：整批被换
+frames(20)
+COLLECTIBLE_OWNED = { [9] = 1, [10] = 1 }  -- 再重掷一次 → 应记两条
+frames(20)
+frames(700)
+fire("MC_POST_GAME_END", true)
+local er = newestRow(CAPTURED)
+local elog = tostring(er[43] or "")
+if elog == "" then error("堕化伊甸重掷应写入第 43 列") end
+local segCount = 0
+for _ in elog:gmatch("[^&]+") do segCount = segCount + 1 end
+if segCount ~= 2 then error("堕化伊甸应记 2 次重掷，实际 " .. segCount .. "：" .. elog) end
+local elogIds = colIds((tostring(elog):gsub("&", "|")))
+if not elogIds[9] or not elogIds[10] then error("第 2 次重掷结果应为 9、10：" .. elog) end
+if elogIds[5] or elogIds[6] then error("重掷记录不应含更早的 5、6：" .. elog) end
+PLAYER._type = 7
+COLLECTIBLE_OWNED = {}
+print("堕化伊甸重掷 校验通过")
+
+print("== 面板重掷提示 ==")
+PLAYER.ControlsEnabled = true
+IS_DEAD = false; ENTITIES = {}; TRIGGERED = {}; DRAW_LOG = {}
+TRIGGERED[Keyboard.KEY_F7] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+if PLAYER.ControlsEnabled ~= false then error("应能打开面板") end
+-- 面板默认选中最新一局（新记录插在数组最前）＝ 堕化伊甸（2 次重掷）
+press(Keyboard.KEY_D)      -- 概览 → 路线
+local itemsLog = press(Keyboard.KEY_D)   -- 路线 → 道具
+local allItems = itemsLog
+for _ = 1, 12 do allItems = allItems .. "|" .. press(Keyboard.KEY_S) end
+if not allItems:find("本局重掷 2 次", 1, true) then
+	error("道具页应显示重掷次数：" .. allItems:sub(1, 200))
+end
+if not allItems:find("鉴于空间有限", 1, true) then
+	error("道具页应显示重掷提示：" .. allItems:sub(1, 200))
+end
+if not allItems:find("export.bat", 1, true) then
+	error("重掷提示应包含 export.bat 路径")
+end
+-- 往后翻两局（旧记录，没有重掷）：不应出现重掷提示
+press(Keyboard.KEY_RIGHT)
+press(Keyboard.KEY_RIGHT)
+local oldLog = ""
+DRAW_LOG = {}
+for _ = 1, 12 do oldLog = oldLog .. "|" .. press(Keyboard.KEY_S) end
+if oldLog:find("本局重掷", 1, true) or oldLog:find("export.bat", 1, true) then
+	error("没有重掷的对局不该显示重掷提示：" .. oldLog:sub(1, 200))
+end
+press(Keyboard.KEY_F7)
+print("面板重掷提示 校验通过")
+
+print("== 重掷记录读档回环 ==")
+local savedBlob = MODDATA_STORE
+FILES = {}
+MODDATA_STORE = savedBlob
+dofile(MOD_PATH)
+local reTsv = table.concat(FILES["mods/RunArchive/records/runs.tsv"] or {}, "")
+if not reTsv:find("9:", 1, true) or not reTsv:find("10:", 1, true) then
+	error("读档后重掷记录应保留：" .. reTsv)
+end
+local ampCount = 0
+for _ in reTsv:gmatch("&") do ampCount = ampCount + 1 end
+if ampCount < 2 then error("读档回写后应保留重掷分隔符 &（实际 " .. ampCount .. "）") end
+print("重掷记录读档回环 校验通过")
