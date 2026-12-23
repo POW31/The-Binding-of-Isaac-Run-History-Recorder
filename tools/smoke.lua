@@ -163,7 +163,11 @@ RoomType = { ROOM_DEFAULT = 1, ROOM_BOSS = 5, ROOM_SACRIFICE = 13, ROOM_DEVIL = 
 PlayerForm = { PLAYERFORM_BABY = 7 }
 Keyboard = { KEY_F8 = 1, KEY_B = 2, KEY_UP = 3, KEY_DOWN = 4, KEY_LEFT = 5, KEY_RIGHT = 6, KEY_ESCAPE = 7, KEY_F7 = 8, KEY_TAB = 9, KEY_A = 65, KEY_D = 68, KEY_W = 87, KEY_S = 83 }
 TRIGGERED = {}
-Input = { IsButtonTriggered = function(key) return TRIGGERED[key] == true end }
+HELD = {}
+Input = {
+	IsButtonTriggered = function(key) return TRIGGERED[key] == true end,
+	IsButtonPressed = function(key) return HELD[key] == true or TRIGGERED[key] == true end,
+}
 
 EntityType = { ENTITY_PROJECTILE = 9, ENTITY_BOMB = 4 }
 DRAW_LOG = {}
@@ -1039,3 +1043,92 @@ local ampCount = 0
 for _ in reTsv:gmatch("&") do ampCount = ampCount + 1 end
 if ampCount < 2 then error("读档回写后应保留重掷分隔符 &（实际 " .. ampCount .. "）") end
 print("重掷记录读档回环 校验通过")
+
+-- 上一个回环测试又 dofile 了一次 main.lua：先清空旧实例回调再重载，避免两套面板实例互相踩
+for k in pairs(callbacks) do callbacks[k] = nil end
+dofile(MOD_PATH)
+
+print("== 面板：长按连续滚动 ==")
+HELD = {}
+PLAYER.ControlsEnabled = true
+IS_DEAD = false; ENTITIES = {}; TRIGGERED = {}; DRAW_LOG = {}
+TRIGGERED[Keyboard.KEY_F7] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+press(Keyboard.KEY_TAB)      -- 统计页：内容较长可滚动
+local startLog = ""
+DRAW_LOG = {}
+fire("MC_POST_RENDER")
+startLog = table.concat(DRAW_LOG, "|")
+-- 触发第一下（立即滚 1 行），之后一直按住（不再有 triggered）
+TRIGGERED[Keyboard.KEY_S] = true
+HELD[Keyboard.KEY_S] = true
+DRAW_LOG = {}
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+local afterFirst = table.concat(DRAW_LOG, "|")
+if afterFirst == startLog then error("按下 S 应立即滚动一行") end
+local heldLog = ""
+for _ = 1, 90 do
+	DRAW_LOG = {}
+	fire("MC_POST_RENDER")
+	heldLog = table.concat(DRAW_LOG, "|")
+end
+if heldLog == afterFirst then error("按住 S 应连续滚动（不只一行）") end
+for _, word in ipairs({ "最高记录", "最快通关", "四级道具" }) do
+	if not heldLog:find(word, 1, true) then error("按住 S 滚到底应能看到：" .. word) end
+end
+-- 松开后不再滚动
+HELD[Keyboard.KEY_S] = false
+DRAW_LOG = {}
+fire("MC_POST_RENDER")
+local releasedLog = table.concat(DRAW_LOG, "|")
+DRAW_LOG = {}
+fire("MC_POST_RENDER")
+if table.concat(DRAW_LOG, "|") ~= releasedLog then error("松开 S 后不该继续滚动") end
+-- 按住 W 往回滚
+TRIGGERED[Keyboard.KEY_W] = true
+HELD[Keyboard.KEY_W] = true
+DRAW_LOG = {}
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+for _ = 1, 90 do
+	DRAW_LOG = {}
+	fire("MC_POST_RENDER")
+end
+local backTop = table.concat(DRAW_LOG, "|")
+if backTop == heldLog then error("按住 W 应能往回滚回顶部") end
+HELD[Keyboard.KEY_W] = false
+press(Keyboard.KEY_F7)   -- 关闭面板
+print("长按连续滚动 校验通过")
+
+print("== 面板：锁操作 + 免伤 ==")
+HELD = {}
+PLAYER.ControlsEnabled = true; PLAYER.ControlsCooldown = 0
+IS_DEAD = false; ENTITIES = {}; TRIGGERED = {}; DRAW_LOG = {}
+TRIGGERED[Keyboard.KEY_F7] = true
+fire("MC_POST_RENDER")
+TRIGGERED = {}
+if PLAYER.ControlsEnabled ~= false then error("打开面板应禁用操作") end
+-- 模拟被引擎/其他 mod 改回可操作：下一帧 POST_UPDATE 应重新压回
+PLAYER.ControlsEnabled = true
+fire("MC_POST_UPDATE")
+if PLAYER.ControlsEnabled ~= false then error("POST_UPDATE 应每帧重新锁住操作") end
+if (tonumber(PLAYER.ControlsCooldown) or 0) <= 0 then
+	error("应同时设置 ControlsCooldown 兜底")
+end
+-- 面板打开时玩家受伤回调应返回 false（免伤）
+local function playerDmgBlocked()
+	for _, fn in ipairs(callbacks["MC_ENTITY_TAKE_DMG"] or {}) do
+		local ok, r = pcall(fn, MOD, PLAYER, 1, 0, nil, 0)
+		if ok and r == false then return true end
+	end
+	return false
+end
+if not playerDmgBlocked() then error("面板打开时应挡掉玩家受到的伤害") end
+-- 关闭：恢复操作、恢复 cooldown、不再免伤
+press(Keyboard.KEY_F7)
+if PLAYER.ControlsEnabled ~= true then error("关闭面板应恢复操作") end
+if (tonumber(PLAYER.ControlsCooldown) or 0) ~= 0 then error("关闭面板应恢复 ControlsCooldown") end
+if playerDmgBlocked() then error("关闭面板后不该再免伤") end
+print("面板锁操作+免伤 校验通过")

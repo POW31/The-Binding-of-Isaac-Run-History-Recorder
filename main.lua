@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.41"
+local MOD_VERSION = "1.0.42"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2646,6 +2646,32 @@ end
 mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 	refreshEnabled()
 	flushPickups()
+	-- F7 面板打开期间：锁死玩家操作（每帧重申）。
+	-- 只设一次 ControlsEnabled=false 在个别版本/被引擎或其他 mod 改回时仍会走动，
+	-- 这里再加 ControlsCooldown（麻痹药同款字段，>0 时引擎直接屏蔽操作）兜底。
+	if panel and panel.open then
+		local ok0, p0 = pcall(function() return Isaac.GetPlayer(0) end)
+		if not ok0 then p0 = nil end
+		if p0 then
+			pcall(function() p0.ControlsEnabled = false end)
+			pcall(function() p0.ControlsCooldown = 5 end)
+		end
+		-- 双人角色（雅各&以扫）：另一个玩家也一起锁
+		local isDualNow = false
+		pcall(function()
+			local t = p0:GetPlayerType()
+			isDualNow = (t == 19 or t == 20)
+		end)
+		if isDualNow then
+			pcall(function()
+				local twin = p0:GetOtherTwin()
+				if twin and twin ~= p0 then
+					twin.ControlsEnabled = false
+					twin.ControlsCooldown = 5
+				end
+			end)
+		end
+	end
 	if rerollPendingFrames > 0 then
 		rerollPendingFrames = rerollPendingFrames - 1
 	end
@@ -4331,10 +4357,16 @@ local function panelToggle(open)
 		panel.sel = 1
 		panel.scroll = 0
 		panel.maxScroll = 0
+		panel.repeatDir = nil
+		panel.repeatTimer = nil
 		panel.openedMs = nowMs()
 		local ok, cur = pcall(function() return p.ControlsEnabled end)
 		panel.prevControls = (not ok) or cur ~= false
 		pcall(function() p.ControlsEnabled = false end)
+		do
+			local okC, cd = pcall(function() return p.ControlsCooldown end)
+			panel.prevCooldown = okC and tonumber(cd) or nil
+		end
 		-- 面板打开时藏起原版 HUD（心/道具/小地图等），关闭时恢复原状态
 		pcall(function()
 			local hud = Game():GetHUD()
@@ -4365,10 +4397,14 @@ local function panelToggle(open)
 			end
 		end
 		panel.openedMs = nil
+		panel.repeatDir = nil
+		panel.repeatTimer = nil
 		local p = Isaac.GetPlayer(0)
 		if p then
 			pcall(function() p.ControlsEnabled = panel.prevControls end)
+			pcall(function() p.ControlsCooldown = panel.prevCooldown or 0 end)
 		end
+		panel.prevCooldown = nil
 		pcall(function()
 			local hud = Game():GetHUD()
 			if hud and panel.hudWasVisible ~= nil then
@@ -4425,9 +4461,24 @@ local function panelSetPage(page)
 	panel.maxScroll = 0
 end
 
+local function panelScrollBy(delta)
+	local maxScroll = panel.maxScroll or 0
+	local v = (panel.scroll or 0) + delta
+	if v < 0 then v = 0 end
+	if v > maxScroll then v = maxScroll end
+	panel.scroll = v
+end
+
 local function panelTick()
 	local function down(k)
 		return k ~= nil and Input.IsButtonTriggered(k, 0)
+	end
+	-- 按住状态（用于 W/S 长按连续滚动；老版本没有这个接口就退化成只响应单次按下）
+	local function held(k)
+		if k == nil then return false end
+		if not (Input and Input.IsButtonPressed) then return false end
+		local ok, v = pcall(Input.IsButtonPressed, k, 0)
+		return ok and v == true
 	end
 	if panel.open then
 		local okP, paused = pcall(function() return Game():IsPaused() end)
@@ -4449,11 +4500,27 @@ local function panelTick()
 			local click = panelClickArrow()
 			if click then panelChangeRun(click) end
 		end
-		if down(Keyboard.KEY_W) or Input.IsButtonTriggered(Keyboard.KEY_UP, 0) then
-			panel.scroll = math.max(0, panel.scroll - 1)
-		end
-		if down(Keyboard.KEY_S) or Input.IsButtonTriggered(Keyboard.KEY_DOWN, 0) then
-			panel.scroll = math.min(panel.maxScroll or 0, panel.scroll + 1)
+		-- W/S（含方向键）：按一下滚一行；按住约 0.3 秒后连续滚动（每 3 帧一行）
+		local wTrig = down(Keyboard.KEY_W) or Input.IsButtonTriggered(Keyboard.KEY_UP, 0)
+		local sTrig = down(Keyboard.KEY_S) or Input.IsButtonTriggered(Keyboard.KEY_DOWN, 0)
+		local wHeld = held(Keyboard.KEY_W) or held(Keyboard.KEY_UP)
+		local sHeld = held(Keyboard.KEY_S) or held(Keyboard.KEY_DOWN)
+		if wTrig or sTrig then
+			local dir = wTrig and -1 or 1
+			panelScrollBy(dir)
+			panel.repeatDir = dir
+			panel.repeatTimer = 18          -- 先等约 0.3 秒再进入连续滚动
+		elseif panel.repeatDir then
+			local still = (panel.repeatDir == -1 and wHeld) or (panel.repeatDir == 1 and sHeld)
+			if still then
+				panel.repeatTimer = (panel.repeatTimer or 0) - 1
+				if panel.repeatTimer <= 0 then
+					panelScrollBy(panel.repeatDir)
+					panel.repeatTimer = 3
+				end
+			else
+				panel.repeatDir = nil
+			end
 		end
 	elseif Input.IsButtonTriggered(Keyboard.KEY_F7, 0) then
 		panelToggle(true)
@@ -4699,8 +4766,10 @@ mod:AddCallback(ModCallbacks.MC_PRE_GAME_EXIT, function() panelToggle(false) end
 mod:AddCallback(ModCallbacks.MC_POST_GAME_END, function() panelToggle(false) end)
 mod:AddCallback(ModCallbacks.MC_POST_NEW_LEVEL, function() panelToggle(false) end)
 mod:AddCallback(ModCallbacks.MC_ENTITY_TAKE_DMG, function(_, entity, amount, flags, source, countdown)
+	-- 面板打开期间：原版没有暂停游戏接口，改成「不让角色受伤」+「锁死操作」（POST_UPDATE 里每帧重申），
+	-- 效果上等同于看面板时暂停；关闭面板 / 切层 / 退出时自动恢复
 	if panel.open and entity and entity:ToPlayer() then
-		panelToggle(false)
+		return false
 	end
 end)
 
