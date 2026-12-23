@@ -574,6 +574,20 @@
 		return q;
 	}
 	function num(r, k) { return Number((r.stats || {})[k]) || 0; }
+	// 双角色/双形态（雅各&以扫、堕化拉撒路）：主角色 stats + 副角色 altStats 都算。
+	// 单值阈值「任一份达标」即可；组合条件必须同一份全部达标（不能把两人的数值拼起来凑）。
+	function statBlocks(r) {
+		var out = [r.stats || {}];
+		if (r.altStats && typeof r.altStats === "object") out.push(r.altStats);
+		return out;
+	}
+	function stv(s, k) { return Number(s[k]) || 0; }
+	function anyStat(r, check) { return statBlocks(r).some(check); }
+	function statMax(r, k) {
+		var m = 0;
+		statBlocks(r).forEach(function (s) { var v = stv(s, k); if (v > m) m = v; });
+		return m;
+	}
 
 	// 心总数：只算可承伤（不填空容器、不算金心），单位「颗」
 	function hpTotal(r) {
@@ -654,11 +668,11 @@
 	var ACHIEVEMENTS = [
 		// ---------- 史诗 ----------
 		{ r: "epic", name: "力大砖飞", desc: "攻击力 ≥ 10", detail: "没有什么是大力一点解决不了的",
-		  test: function (r) { return num(r, "damage") >= 10; } },
+		  test: function (r) { return anyStat(r, function (s) { return stv(s, "damage") >= 10; }); } },
 		{ r: "epic", name: "数量压制", desc: "道具数量 ≥ 20", detail: "量变引起质变",
 		  test: function (r) { return (r.items || []).length >= 20; } },
 		{ r: "epic", name: "闪电侠", desc: "移速 ≥ 1.6", detail: "速度即实力",
-		  test: function (r) { return num(r, "speed") >= 1.6; } },
+		  test: function (r) { return anyStat(r, function (s) { return stv(s, "speed") >= 1.6; }); } },
 		{ r: "epic", name: "假如我直接赢", desc: "用阿撒泻勒通关", detail: "伟大的角色，不是吗？",
 		  test: function (r) { return r.result === "胜利" && Number(r.charId) === 7; } },
 		{ r: "epic", name: "我感觉很健康", desc: "总血量 ≥ 9", detail: "因为怕死所以全点血量了",
@@ -672,19 +686,19 @@
 		{ r: "epic", name: "你是谁", desc: "最终角色与初始角色不同", detail: "超级变变变！",
 		  test: function (r) { return r.startChar != null && Number(r.startChar) !== Number(r.charId); } },
 		{ r: "epic", name: "小确幸", desc: "幸运 ≥ 3", detail: "一点好运气，一局好心情",
-		  test: function (r) { return num(r, "luck") >= 3; } },
+		  test: function (r) { return anyStat(r, function (s) { return stv(s, "luck") >= 3; }); } },
 		{ r: "epic", name: "泪腺发达", desc: "射速 ≥ 4", detail: "会哭的孩子有力气",
-		  test: function (r) { return num(r, "tears") >= 4; } },
+		  test: function (r) { return anyStat(r, function (s) { return stv(s, "tears") >= 4; }); } },
 		{ r: "epic", name: "远程打击", desc: "射程 ≥ 10", detail: "让子弹再飞一会",
-		  test: function (r) { return num(r, "range") >= 10; } },
+		  test: function (r) { return anyStat(r, function (s) { return stv(s, "range") >= 10; }); } },
 		{ r: "epic", name: "高速弹", desc: "弹速 ≥ 1.5", detail: "子弹顷刻即至",
-		  test: function (r) { return num(r, "shotspeed") >= 1.5; } },
+		  test: function (r) { return anyStat(r, function (s) { return stv(s, "shotspeed") >= 1.5; }); } },
 		{ r: "epic", name: "没有救赎", desc: "通关且不持有任何天使房道具", detail: "你失去了被原谅的机会",
 		  test: function (r) { return r.result === "胜利" && (r.items || []).length > 0 && poolHits(r, ANGEL_IDS) === 0; } },
 		{ r: "epic", name: "回头是岸", desc: "通关且不持有任何恶魔房道具", detail: "你还有机会，不要步入歧途",
 		  test: function (r) { return r.result === "胜利" && (r.items || []).length > 0 && poolHits(r, DEVIL_IDS) === 0; } },
 		{ r: "epic", name: "典型的赌徒思维", desc: "持有主动道具「被掰弯的硬币」", detail: "老实闯关，很枯燥吧",
-		  test: function (r) { return Number(r.active) === 485; } },
+		  test: function (r) { return Number(r.active) === 485 || (r.finalActives || []).indexOf(485) >= 0; } },
 		{ r: "epic", name: "妈妈！", desc: "获得妈妈套", detail: "典型的妈宝男！",
 		  test: function (r) { return hasForm(r, 6); } },
 		{ r: "epic", name: "玩到正版了", desc: "角色是小蓝人（？？？）", detail: "随身携带出餐口的美食家",
@@ -822,9 +836,9 @@
 		{ r: "myth", name: "竞速选手", desc: "总时长 ≤ 20 分钟且最终胜利", detail: "十分钟一局，巨爽巨解压！疯狂艾扎克，启动！",
 		  test: function (r) { return r.result === "胜利" && Number(r.duration) > 0 && Number(r.duration) <= 1200; } },
 		{ r: "myth", name: "啊，是倍率王来了", desc: "攻击 ≥ 20 且没有「吐根酊」", detail: "加倍！加倍！再加倍！",
-		  test: function (r) { return num(r, "damage") >= 20 && !hasItem(r, 149); } },
+		  test: function (r) { return anyStat(r, function (s) { return stv(s, "damage") >= 20; }) && !hasItem(r, 149); } },
 		{ r: "myth", name: "每天都能捡到钱", desc: "幸运 ≥ 10", detail: "你真是一个幸运的人！",
-		  test: function (r) { return num(r, "luck") >= 10; } },
+		  test: function (r) { return anyStat(r, function (s) { return stv(s, "luck") >= 10; }); } },
 		{ r: "myth", name: "以撒领域大神！", desc: "胜利且结算时持有饰品「满分考卷」，角色不是游魂或堕化游魂", detail: "？！强强！？也许你真的能实现好结局",
 		  test: function (r) {
 			// 必须是「结算时」还在身上的：有新版的 finalTrinkets 就只看它，老记录退回全量饰品
@@ -845,11 +859,13 @@
 		{ r: "myth", name: "十连", desc: "连胜 ≥ 10 场", detail: "十全十美，恐怖如斯",
 		  test: function (r) { return Number(r.streak) >= 10; } },
 		{ r: "myth", name: "极致的力量", desc: "伤害 ≥ 30", detail: "怪物：再无话说，请速速动手",
-		  test: function (r) { return num(r, "damage") >= 30; } },
+		  test: function (r) { return anyStat(r, function (s) { return stv(s, "damage") >= 30; }); } },
 		{ r: "myth", name: "六边形战士", desc: "伤害≥10、射速≥3.5、移速≥1.4、射程≥8、幸运≥2", detail: "没有短板的你，再弱小，也是假的",
 		  test: function (r) {
-		    return num(r, "damage") >= 10 && num(r, "tears") >= 3.5 && num(r, "speed") >= 1.4
-		      && num(r, "range") >= 8 && num(r, "luck") >= 2;
+		    return anyStat(r, function (s) {
+		      return stv(s, "damage") >= 10 && stv(s, "tears") >= 3.5 && stv(s, "speed") >= 1.4
+		        && stv(s, "range") >= 8 && stv(s, "luck") >= 2;
+		    });
 		  } },
 		{ r: "myth", name: "哪一个才是真正的我", desc: "一局内获得 ≥ 3 种套装", detail: "我可以有多幅面孔，你想见哪一个？",
 		  test: function (r) { return (r.forms || []).length >= 3; } },
@@ -1337,11 +1353,11 @@
 
 	function renderBestRecords(host) {
 		var rows = [
-			bestMax("最高攻击力", function (r) { return num(r, "damage"); }),
-			bestMax("最高射速", function (r) { return num(r, "tears"); }),
-			bestMax("最高射程", function (r) { return num(r, "range"); }),
-			bestMax("最高弹速", function (r) { return num(r, "shotspeed"); }),
-			bestMax("最高幸运", function (r) { return num(r, "luck"); }),
+			bestMax("最高攻击力", function (r) { return statMax(r, "damage"); }),
+			bestMax("最高射速", function (r) { return statMax(r, "tears"); }),
+			bestMax("最高射程", function (r) { return statMax(r, "range"); }),
+			bestMax("最高弹速", function (r) { return statMax(r, "shotspeed"); }),
+			bestMax("最高幸运", function (r) { return statMax(r, "luck"); }),
 			bestQuality(4),
 			bestQuality(3),
 			bestShortestWin()
