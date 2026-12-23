@@ -127,6 +127,11 @@
 		color: #f5c542; font-size: 12px; white-space: nowrap;
 	}
 	.item .final.lost { background: rgba(154, 154, 176, .12); color: var(--dim); }
+	.item .owner { font-size: 11px; padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,.07); letter-spacing: .5px; }
+	.item .owner.own-J { color: #8cbcff; }
+	.item .owner.own-E { color: #85e6a4; }
+	.item .owner.own-L { color: #ffd27a; }
+	.item .owner.own-D { color: #c8a2ff; }
 	.item.q1 { border-color: #4caf50; box-shadow: 0 0 6px rgba(76,175,80,.35); }
 	.item.q2 { border-color: #4a90e2; box-shadow: 0 0 6px rgba(74,144,226,.35); }
 	.item.q3 { border-color: #a855f7; box-shadow: 0 0 8px rgba(168,85,247,.45); }
@@ -957,6 +962,17 @@
 		host.appendChild(wrap);
 	}
 
+	function ownerLabel(code) {
+		return { J: "雅各", E: "以扫", L: "存活形态", D: "死亡形态" }[code] || "";
+	}
+	function ownerBadge(code) {
+		var lbl = ownerLabel(code);
+		if (!lbl) return null;
+		var s = el("span", "owner own-" + code, lbl);
+		s.title = "归属：" + lbl;
+		return s;
+	}
+
 	function renderDetail(raw) {
 		var r = normRun(raw);
 		var d = document.getElementById("detail");
@@ -1095,6 +1111,8 @@
 				img.alt = "";
 				img.onerror = function () { img.style.display = "none"; };
 				box.appendChild(img);
+				var trOwn = ownerBadge(tr.owner);
+				if (trOwn) box.appendChild(trOwn);
 				box.appendChild(el("span", null, tr.name));
 				if (r.finalTrinkets.indexOf(Number(tr.id)) >= 0) {
 					box.appendChild(el("span", "final", "最终持有"));
@@ -1118,6 +1136,8 @@
 			img.alt = "";
 			img.onerror = function () { img.style.display = "none"; };
 			box.appendChild(img);
+			var pOwn = ownerBadge(it.owner);
+			if (pOwn) box.appendChild(pOwn);
 			box.appendChild(el("span", null, it.name + (it.count > 1 ? " x" + it.count : "")));
 			// 被动道具不标「最终持有」，只把结算时已经不在身上的标成「非最终持有」
 			// （老的残缺记录没有 finalItems，就无法判断，不标）
@@ -1141,6 +1161,8 @@
 				im.alt = "";
 				im.onerror = function () { im.style.display = "none"; };
 				b.appendChild(im);
+				var aOwn = ownerBadge(it.owner);
+				if (aOwn) b.appendChild(aOwn);
 				b.appendChild(el("span", null, it.name));
 				if (r.finalActives.indexOf(Number(it.id)) >= 0) {
 					b.appendChild(el("span", "final", "最终持有"));

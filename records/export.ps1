@@ -49,7 +49,9 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 				if ($p.Count -ge 4) { $q = [int]$p[3] }
 				$k = 0
 				if ($p.Count -ge 5) { $k = [int]$p[4] }
-				$items += [pscustomobject]@{ id = [int]$p[0]; name = $p[1]; count = [int]$p[2]; quality = $q; kind = $k }
+				$ow = ""
+				if ($p.Count -ge 6) { $ow = [string]$p[5] }
+				$items += [pscustomobject]@{ id = [int]$p[0]; name = $p[1]; count = [int]$p[2]; quality = $q; kind = $k; owner = $ow }
 			}
 		}
 	}
@@ -98,7 +100,9 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 		foreach ($chunk in $f[32].Split("|")) {
 			$p = $chunk.Split(":")
 			if ($p.Count -ge 2) {
-				$trinkets += [pscustomobject]@{ id = [int]$p[0]; name = $p[1] }
+				$ow = ""
+				if ($p.Count -ge 4) { $ow = [string]$p[3] }
+				$trinkets += [pscustomobject]@{ id = [int]$p[0]; name = $p[1]; owner = $ow }
 			}
 		}
 	}

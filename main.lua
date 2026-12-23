@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.37"
+local MOD_VERSION = "1.0.38"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -300,8 +300,11 @@ local function serialize()
 		}
 		local items = {}
 		for _, it in ipairs(r.items or {}) do
-			items[#items + 1] = tostring(it.id) .. ":" .. flat(it.name) .. ":" .. tostring(it.count or 1)
+			local chunk = tostring(it.id) .. ":" .. flat(it.name) .. ":" .. tostring(it.count or 1)
 				.. ":" .. tostring(it.quality or 0) .. ":" .. tostring(it.kind or 0)
+			local owner = tostring(it.owner or "")
+			if owner ~= "" then chunk = chunk .. ":" .. owner end
+			items[#items + 1] = chunk
 		end
 		local bosses = {}
 		for _, b in ipairs(r.bosses or {}) do
@@ -322,7 +325,10 @@ local function serialize()
 			.. "\t" .. (function()
 				local list = {}
 				for _, t in ipairs(r.trinkets or {}) do
-					list[#list + 1] = tostring(t.id) .. ":" .. flat(t.name) .. ":1"
+					local chunk = tostring(t.id) .. ":" .. flat(t.name) .. ":1"
+					local owner = tostring(t.owner or "")
+					if owner ~= "" then chunk = chunk .. ":" .. owner end
+					list[#list + 1] = chunk
 				end
 				return table.concat(list, "|")
 			end)()
@@ -370,7 +376,10 @@ local function deserialize(data)
 				local bogusIds = {}
 				local rowCharId = tonumber(f[3]) or 0
 				for chunk in (f[20] or ""):gmatch("[^|]+") do
-					local id, name, count, quality, kind = chunk:match("^(%-?%d+):(.-):(%d+):(%d+):(%d+)$")
+					local id, name, count, quality, kind, owner = chunk:match("^(%-?%d+):(.-):(%d+):(%d+):(%d+):([%a]+)$")
+					if not id then
+						id, name, count, quality, kind = chunk:match("^(%-?%d+):(.-):(%d+):(%d+):(%d+)$")
+					end
 					if not id then
 						id, name, count, quality = chunk:match("^(%-?%d+):(.-):(%d+):(%d+)$")
 					end
@@ -390,7 +399,8 @@ local function deserialize(data)
 								stateSanitized = true
 							end
 							items[#items + 1] = { id = tonumber(id), name = name, count = cnt,
-								quality = tonumber(quality) or 0, kind = tonumber(kind) or 0 }
+								quality = tonumber(quality) or 0, kind = tonumber(kind) or 0,
+								owner = tostring(owner or "") }
 						end
 					end
 				end
@@ -438,8 +448,14 @@ local function deserialize(data)
 					trinkets = (function()
 						local list = {}
 						for chunk in (f[33] or ""):gmatch("[^|]+") do
-							local id, name = chunk:match("^(%d+):(.*):%d+$")
-							if id then list[#list + 1] = { id = tonumber(id), name = name } end
+							local id, name, owner = chunk:match("^(%d+):(.*):%d+:([%a]+)$")
+							if not id then
+								id, name = chunk:match("^(%d+):(.*):%d+$")
+							end
+							if id then
+								list[#list + 1] = { id = tonumber(id), name = name,
+									owner = tostring(owner or "") }
+							end
 						end
 						return list
 					end)(),
@@ -1815,17 +1831,18 @@ local function trinketName(id)
 	return name or ("饰品" .. tostring(id))
 end
 
-local function addTrinket(id)
+local function addTrinket(id, owner)
 	if not run or not id or id < 0 then
 		return
 	end
+	owner = tostring(owner or "")
 	for _, entry in ipairs(run.trinkets or {}) do
-		if entry.id == id then
+		if entry.id == id and tostring(entry.owner or "") == owner then
 			return
 		end
 	end
 	run.trinkets = run.trinkets or {}
-	run.trinkets[#run.trinkets + 1] = { id = id, name = trinketName(id) }
+	run.trinkets[#run.trinkets + 1] = { id = id, name = trinketName(id), owner = owner }
 end
 
 local GLITCHED_ID_MIN = 2147483648   -- 错误道具的乱码 id（如 4294967295）
@@ -1933,11 +1950,29 @@ local function isTaintedIsaacRun()
 	return currentPlayerType() == 21
 end
 
-local function addItem(id)
+-- 双人/双形态归属代码：
+--   J=雅各  E=以扫  L=堕化拉撒路·存活形态  D=堕化拉撒路·死亡形态  空=普通角色
+local function ownerCodeForType(ptype)
+	ptype = tonumber(ptype) or -1
+	if ptype == 19 then return "J" end
+	if ptype == 20 then return "E" end
+	if ptype == 29 then return "L" end
+	if ptype == 38 then return "D" end
+	return ""
+end
+
+local function ownerCodeForPlayer(p)
+	local ok, t = pcall(function() return p:GetPlayerType() end)
+	if ok then return ownerCodeForType(t) end
+	return ""
+end
+
+local function addItem(id, owner)
 	if not run or not id or id <= 0 then
 		return
 	end
 	run.items = run.items or {}
+	owner = tostring(owner or "")
 
 	if id >= GLITCHED_ID_MIN then
 		-- 错误技 / 挑战 45：道具是随机组合出来的「错误道具」，id 与名字都是乱码。
@@ -1950,12 +1985,12 @@ local function addItem(id)
 			kind = (cfg and cfg.Type) or 0
 		end)
 		run.items[#run.items + 1] = { id = 1000000000 + seq, name = "错误道具" .. tostring(seq),
-			count = 1, quality = 0, kind = kind }
+			count = 1, quality = 0, kind = kind, owner = owner }
 		return
 	end
 
 	for _, entry in ipairs(run.items) do
-		if entry.id == id then
+		if entry.id == id and tostring(entry.owner or "") == owner then
 			-- 主动道具换来换去不算「拿到几次」：数量恒为 1（旧记录里已累计的也纠正回来）
 			local k = tonumber(entry.kind) or 0
 			if k == 0 then
@@ -1980,7 +2015,7 @@ local function addItem(id)
 		kind = cfg.Type or 0
 	end)
 	run.items[#run.items + 1] = { id = id, name = itemName(id), count = 1,
-		quality = quality, kind = kind }
+		quality = quality, kind = kind, owner = owner }
 end
 
 -- Boss 中文名。键是 entities2.xml 的 name 属性（#TOKEN 形式的本地化键），
@@ -2457,9 +2492,9 @@ local function flushPickups()
 		if player then ok, got = pcall(pickupAcquired, player, p) end
 		if ok and got then
 			if p.kind == "item" then
-				addItem(p.id)
+				addItem(p.id, p.owner)
 			else
-				addTrinket(p.id)
+				addTrinket(p.id, p.owner)
 			end
 			table.remove(pendingPickups, i)
 		elseif frame > p.deadline then
@@ -2518,7 +2553,7 @@ mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collid
 	end)
 
 	pendingPickups[#pendingPickups + 1] = {
-		kind = kind, id = id, player = player,
+		kind = kind, id = id, player = player, owner = ownerCodeForPlayer(player),
 		before = tonumber(before) or 0, had = had == true,
 		deadline = Isaac.GetFrameCount() + PICKUP_TIMEOUT,
 	}
@@ -2816,6 +2851,7 @@ local function snapshotOnePlayer(p, ghostHint)
 	-- 这种形态会给一个临时的神圣屏障（313），但它不是捡到的道具，不能记进道具 / 最终持有。
 	local ptype = tonumber(get(function() return p:GetPlayerType() end)) or 0
 	part.ptype = ptype
+	part.ownerCode = ownerCodeForType(ptype)
 	local dead = false
 	pcall(function() dead = p:IsDead() == true end)
 	local ghost = ghostHint == true
@@ -2922,14 +2958,25 @@ captureSnapshot = function(player, ghostHint)
 
 	local snap = {
 		finalTrinkets = {}, finalActives = {}, finalItems = {}, forms = {}, shields = {},
+		trinketOwners = {}, activeOwners = {}, itemOwners = {},
 		ghostForm = main.ghost, ptype = ptype,
 		stats = main.stats, active = main.active, baby = main.baby,
 		heartsTotal = 0, altName = "", altStats = nil,
 	}
 	for _, part in ipairs(parts) do
-		addUniqueAll(snap.finalTrinkets, part.finalTrinkets)
-		addUniqueAll(snap.finalActives, part.finalActives)
-		addUniqueAll(snap.finalItems, part.finalItems)
+		local code = part.ownerCode or ""
+		for _, v in ipairs(part.finalTrinkets) do
+			addUnique(snap.finalTrinkets, v)
+			if code ~= "" and snap.trinketOwners[v] == nil then snap.trinketOwners[v] = code end
+		end
+		for _, v in ipairs(part.finalActives) do
+			addUnique(snap.finalActives, v)
+			if code ~= "" and snap.activeOwners[v] == nil then snap.activeOwners[v] = code end
+		end
+		for _, v in ipairs(part.finalItems) do
+			addUnique(snap.finalItems, v)
+			if code ~= "" and snap.itemOwners[v] == nil then snap.itemOwners[v] = code end
+		end
 		addUniqueAll(snap.forms, part.forms)
 		addUniqueAll(snap.shields, part.shields)
 		snap.heartsTotal = snap.heartsTotal + (tonumber(part.heartsTotal) or 0)
@@ -3013,16 +3060,23 @@ finalizeRun = function(result)
 		run.finalActives = snap.finalActives
 		run.finalItems = snap.finalItems
 		for _, id in ipairs(snap.finalTrinkets) do
-			addTrinket(id)                 -- 结算时还带着但途中没触发碰撞记录的，补进来
+			addTrinket(id, snap.trinketOwners and snap.trinketOwners[id])
 		end
-		local function ensureItem(id)
+		local function ensureItem(id, owner)
+			owner = tostring(owner or "")
 			for _, entry in ipairs(run.items or {}) do
-				if entry.id == id then return end
+				if entry.id == id then
+					local eo = tostring(entry.owner or "")
+					if eo == owner or eo == "" or owner == "" then
+						if eo == "" and owner ~= "" then entry.owner = owner end
+						return
+					end
+				end
 			end
-			addItem(id)
+			addItem(id, owner)
 		end
-		for _, id in ipairs(snap.finalActives) do ensureItem(id) end
-		for _, id in ipairs(snap.finalItems) do ensureItem(id) end
+		for _, id in ipairs(snap.finalActives) do ensureItem(id, snap.activeOwners and snap.activeOwners[id]) end
+		for _, id in ipairs(snap.finalItems) do ensureItem(id, snap.itemOwners and snap.itemOwners[id]) end
 
 		run.stage = snap.stage
 		run.stats = snap.stats
@@ -3373,6 +3427,7 @@ local PANEL_C = {
 	text   = { 0.93, 0.94, 0.97, 1 },
 	dim    = { 0.72, 0.75, 0.84, 1 },
 	muted  = { 0.48, 0.51, 0.63, 1 },
+	alt    = { 0.46, 0.50, 0.64, 1 },   -- 第二份属性（以扫/另一形态）：明显比主值暗的灰蓝
 	gold   = { 0.98, 0.78, 0.38, 1 },
 	win    = { 0.45, 0.86, 0.56, 1 },
 	lose   = { 0.96, 0.46, 0.44, 1 },
@@ -3390,6 +3445,14 @@ local PANEL_C = {
 }
 
 -- panel_icons.anm2 帧序号（与 tools/build_panel_icons.js 保持一致）
+-- 道具归属标记（雅各&以扫 / 堕化拉撒路双形态）：卡片名前一个字符
+local PANEL_OWNER_SHORT = { J = "雅", E = "扫", L = "生", D = "死" }
+local PANEL_OWNER_COLOR = {
+	J = { 0.55, 0.74, 1.00, 1 },   -- 雅各：蓝
+	E = { 0.52, 0.90, 0.64, 1 },   -- 以扫：绿
+	L = { 1.00, 0.82, 0.45, 1 },   -- 存活形态：金
+	D = { 0.78, 0.62, 1.00, 1 },   -- 死亡形态：紫
+}
 local PANEL_ICON = {
 	damage = 0, tears = 1, range = 2, shotspeed = 3, speed = 4, luck = 5,
 	coin = 6, bomb = 7, key = 8, arrowL = 9, arrowR = 10,
@@ -3660,10 +3723,20 @@ local function panelDrawCell(c, x, y, w, h)
 		panelDashGaps(x, y, w, h, 3, PANEL_C.panel)
 	end
 	local maxTextW = w - 14
+	local tx0 = x + 7
+	local ownerCode = tostring(c.ownerCode or "")
+	local short = PANEL_OWNER_SHORT[ownerCode]
+	if short then
+		local ow = panelTextW(short, PANEL_S)
+		panelText(tx0, y + math.floor((h - 12) / 2) - 1, short,
+			PANEL_OWNER_COLOR[ownerCode] or PANEL_C.text, PANEL_S)
+		tx0 = tx0 + ow + 4
+		maxTextW = maxTextW - ow - 4
+	end
 	local label = panelFit(c.label, maxTextW, PANEL_S)
 	-- 字体视觉上偏下 1px，这里上移让文字在卡片里真正居中
 	local ty = y + math.floor((h - 12) / 2) - 1
-	panelText(x + 7, ty, label, c.col or PANEL_C.text, PANEL_S)
+	panelText(tx0, ty, label, c.col or PANEL_C.text, PANEL_S)
 end
 
 local function panelDrawRow(row, x, y, maxW)
@@ -3858,6 +3931,7 @@ local function panelRowsItems(r, maxW)
 				label = name,
 				q = tonumber(it.quality) or 0,
 				final = marks[tonumber(it.id) or -1] == true,
+				ownerCode = tostring(it.owner or ""),
 			}
 		end
 		return cells
@@ -3871,7 +3945,25 @@ local function panelRowsItems(r, maxW)
 		end
 	end
 
-	rows[#rows + 1] = { t = "text", s = "虚线 = 非最终持有", col = PANEL_C.muted, sc = PANEL_SM, h = 17 }
+	local legend = "虚线 = 非最终持有"
+	local cid = tonumber(r.charId) or 0
+	local hasOwner = false
+	for _, it in ipairs(r.items or {}) do
+		if tostring(it.owner or "") ~= "" then hasOwner = true; break end
+	end
+	if not hasOwner then
+		for _, t in ipairs(r.trinkets or {}) do
+			if tostring(t.owner or "") ~= "" then hasOwner = true; break end
+		end
+	end
+	if hasOwner then
+		if cid == 19 or cid == 20 then
+			legend = legend .. "   雅=雅各 扫=以扫"
+		elseif cid == 29 or cid == 38 then
+			legend = legend .. "   生=存活形态 死=死亡形态"
+		end
+	end
+	rows[#rows + 1] = { t = "text", s = legend, col = PANEL_C.muted, sc = PANEL_SM, h = 17 }
 	section("主动道具（" .. #actives .. "）", toCells(actives, finalActives, true))
 	rows[#rows + 1] = { t = "text", s = "", h = 8 }
 	-- 堕化以撒（21）道具栏反复交换：旧记录里的 ×N 次数也不显示（次数恒为 1）
@@ -3882,7 +3974,8 @@ local function panelRowsItems(r, maxW)
 	local trinketCells = {}
 	for _, t in ipairs(r.trinkets or {}) do
 		local name = tostring(t.name or ("#" .. tostring(t.id)))
-		trinketCells[#trinketCells + 1] = { label = name, final = finalTrinkets[tonumber(t.id) or -1] == true }
+		trinketCells[#trinketCells + 1] = { label = name, final = finalTrinkets[tonumber(t.id) or -1] == true,
+			ownerCode = tostring(t.owner or "") }
 	end
 	section("饰品（" .. #trinketCells .. "）", trinketCells)
 	return rows
@@ -4246,7 +4339,7 @@ local function panelRenderOverview(r, x, y, w)
 			local vx = mid - math.floor((pw + sw + aw) / 2)
 			panelText(vx, sy + 41, pv, PANEL_C.text, PANEL_S)
 			panelText(vx + pw, sy + 41, "/", PANEL_C.muted, PANEL_S)
-			panelText(vx + pw + sw, sy + 41, av, PANEL_C.dim, PANEL_S)
+			panelText(vx + pw + sw, sy + 41, av, PANEL_C.alt, PANEL_S)
 		else
 			panelIcon(c[1], mid - 8, sy + 7, nil, 1.0)
 			local val = c[3] ~= nil and tostring(c[3]) or "—"

@@ -769,6 +769,14 @@ fire("MC_POST_GAME_END", true)
 local jr = newestRow(CAPTURED)
 local jItems = tostring(jr[20])
 if not jItems:find("101:", 1, true) then error("以扫捡的 101 没记上：" .. jItems) end
+if not jItems:find("101:[^|]-:E", 1) then error("以扫捡的 101 应标归属 E：" .. jItems) end
+if not jItems:find("122:[^|]-:J", 1) then error("雅各的 122 应标归属 J：" .. jItems) end
+if not jItems:find("456:[^|]-:E", 1) then error("以扫的 456 应标归属 E：" .. jItems) end
+if not jItems:find("105:[^|]-:J", 1) then error("雅各主动 105 应标归属 J：" .. jItems) end
+if not jItems:find("485:[^|]-:E", 1) then error("以扫主动 485 应标归属 E：" .. jItems) end
+if not tostring(jr[33]):find("13:[^|]-:1:J", 1) or not tostring(jr[33]):find("66:[^|]-:1:E", 1) then
+	error("饰品应标归属 13:J / 66:E，实际 " .. tostring(jr[33]))
+end
 if tostring(jr[37]) ~= "13,66" then error("最终饰品应合并 13,66，实际 " .. tostring(jr[37])) end
 if tostring(jr[38]) ~= "105,485" then error("最终主动应合并 105,485，实际 " .. tostring(jr[38])) end
 if tostring(jr[39]) ~= "122,101,456" then error("最终被动应合并 122,101,456（按 id 排序），实际 " .. tostring(jr[39])) end
@@ -804,6 +812,13 @@ frames(700)
 fire("MC_POST_GAME_END", true)
 local lr = newestRow(CAPTURED)
 if tostring(lr[39]) ~= "456,122" then error("双形态最终被动应合并 456,122（当前形态在前），实际 " .. tostring(lr[39])) end
+local lItems = tostring(lr[20])
+if not lItems:find("456:[^|]-:D", 1) then error("死亡形态 456 应标归属 D：" .. lItems) end
+if not lItems:find("122:[^|]-:L", 1) then error("存活形态 122 应标归属 L：" .. lItems) end
+if not lItems:find("711:[^|]-:D", 1) then error("当前形态主动 711 应标归属 D：" .. lItems) end
+if not tostring(lr[33]):find("66:[^|]-:1:D", 1) or not tostring(lr[33]):find("13:[^|]-:1:L", 1) then
+	error("饰品应标归属 66:D / 13:L，实际 " .. tostring(lr[33]))
+end
 if tostring(lr[38]) ~= "711" then error("双形态最终主动应为 711，实际 " .. tostring(lr[38])) end
 if tostring(lr[37]) ~= "66,13" then error("双形态最终饰品应合并 66,13，实际 " .. tostring(lr[37])) end
 if tostring(lr[28]) ~= "5" then error("双形态血量应相加 5 颗，实际 " .. tostring(lr[28])) end
@@ -876,12 +891,31 @@ local cols = {
 	"地下室1>地下室2", "", "", "", "", "0", "0", "0", "13", "850", "122,850,901", "ABC123",
 }
 if #cols ~= 40 then error("测试行字段数应为 40，实际 " .. #cols) end
+local cols2 = {
+	"2026-12-22 10:00:00", "999", "19", "雅各&以扫", "普通", "3", "胜利", "1",
+	"5.0", "2.7", "6.5", "1.00", "1.00", "0.0", "6", "0", "3", "1", "0",
+	"122:弯勺:1:3:1:J|456:内眼:1:3:1:E",
+	"妈妈", "20261222", "2", "100", "19", "105", "0", "6",
+	"地下室1", "", "", "", "13:商店积分:1:J|66:懒懒虫:1:E", "0", "0", "0",
+	"13,66", "105,485", "122,456", "TEST SEED", "以扫",
+	"7.0,2.5,6.5,1.00,1.00,0.0,6,0,0,0,0",
+}
+if #cols2 ~= 42 then error("第二行字段数应为 42，实际 " .. #cols2) end
 FILES = {}
-MODDATA_STORE = tagLine .. "RA1\t1\t1\n" .. table.concat(cols, "\t") .. "\n"
+MODDATA_STORE = tagLine .. "RA1\t1\t1\n" .. table.concat(cols, "\t") .. "\n" .. table.concat(cols2, "\t") .. "\n"
 dofile(MOD_PATH)
 local tsv = table.concat(FILES["mods/RunArchive/records/runs.tsv"] or {}, "")
 if not tsv:find("硫磺火", 1, true) then error("旧记录正常道具应保留：" .. tsv) end
 if tsv:find("850", 1, true) or tsv:find("901", 1, true) or tsv:find("道具8", 1, true) then
 	error("旧记录假道具应被清理：" .. tsv)
+end
+if not tsv:find("122:弯勺:1:3:1:J", 1, true) or not tsv:find("456:内眼:1:3:1:E", 1, true) then
+	error("读档后道具归属标记应保留：" .. tsv)
+end
+if not tsv:find("13:商店积分:1:J", 1, true) or not tsv:find("66:懒懒虫:1:E", 1, true) then
+	error("读档后饰品归属标记应保留：" .. tsv)
+end
+if not tsv:find("以扫", 1, true) or not tsv:find("7.0,2.5,6.5,1.00,1.00,0.0,6,0,0,0,0", 1, true) then
+	error("读档后 altName/altStats 应保留：" .. tsv)
 end
 print("旧记录假道具清理 校验通过")
