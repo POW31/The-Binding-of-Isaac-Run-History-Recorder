@@ -540,7 +540,21 @@
 			duration: r.duration, active: r.active, baby: r.baby, heartsTotal: r.heartsTotal,
 			killer: r.killer,
 			route: asArr(r.route).map(fixFloor), forms: asArr(r.forms), shields: asArr(r.shields),
-			items: items, trinkets: asArr(r.trinkets), bosses: asArr(r.bosses),
+			items: items, trinkets: asArr(r.trinkets),
+			// 旧记录里超级撒但/精神错乱/祸兽房会把召唤的小 Boss 拼进名字（XX+XXX+…）→ 只留本体
+			bosses: asArr(r.bosses).map(function (b) {
+				var SOLO = ["超级撒但", "超级撒旦", "精神错乱", "祸兽"];
+				var nm = (typeof b === "string") ? b : ((b && b.name) || "");
+				if (nm.indexOf("+") >= 0) {
+					for (var i = 0; i < SOLO.length; i++) {
+						if (nm.indexOf(SOLO[i]) >= 0) {
+							if (typeof b === "string") return SOLO[i];
+							return Object.assign({}, b, { name: SOLO[i] });
+						}
+					}
+				}
+				return b;
+			}),
 			finalTrinkets: asArr(r.finalTrinkets).map(Number),
 			finalActives: keepFinal(r.finalActives, false),
 			finalItems: keepFinal(r.finalItems, true),
@@ -631,13 +645,22 @@
 	// 一局里打过的 Boss 名字列表：双 Boss / 超级撒但+天启四骑士 会记成「A+B+C」，这里拆开
 	function bossNameList(r) {
 		var out = [];
+		var SOLO = ["超级撒但", "超级撒旦", "精神错乱", "祸兽"];
 		// 空表在 records.js 里会变成 {}（不是数组），统一走 asArr
 		asArr(r.bosses).forEach(function (b) {
 			var nm = (typeof b === "string") ? (b.split("@")[0] || "") : (b.name || "");
+			var parts = [];
 			nm.split(/[+＋]/).forEach(function (p) {
 				p = p.trim();
-				if (p) out.push(p);
+				if (p) parts.push(p);
 			});
+			// 旧记录：本体内混进了召唤的小 Boss → 只留本体（双 Boss 房不受影响）
+			var solo = null;
+			for (var i = 0; i < parts.length; i++) {
+				if (SOLO.indexOf(parts[i]) >= 0) { solo = parts[i]; break; }
+			}
+			if (solo) out.push(solo);
+			else parts.forEach(function (p) { out.push(p); });
 		});
 		return out;
 	}

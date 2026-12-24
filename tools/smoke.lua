@@ -1132,3 +1132,86 @@ if PLAYER.ControlsEnabled ~= true then error("关闭面板应恢复操作") end
 if (tonumber(PLAYER.ControlsCooldown) or 0) ~= 0 then error("关闭面板应恢复 ControlsCooldown") end
 if playerDmgBlocked() then error("关闭面板后不该再免伤") end
 print("面板锁操作+免伤 校验通过")
+
+print("== Boss 房只记本体 Boss ==")
+COLLECTIBLE_OWNED = {}
+PLAYER._owned = nil; PLAYER._trinkets = nil; PLAYER._actives = nil; PLAYER._twin = nil
+TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
+PLAYER._type = 7; CHALLENGE = 0
+ROOM.kind, ROOM.backdrop, ROOM.clear = 1, 1, false
+ROOM.bossId, ROOM.bossId2 = 0, 0
+ENTITIES = {}
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+ROOM.kind, ROOM.clear = 5, false
+ROOM.bossId = 55
+ENTITIES = {
+	{ IsBoss = function() return true end, GetBossID = function() return 55 end, Type = 10, Variant = 0 },
+	{ IsBoss = function() return true end, GetBossID = function() return 11 end, Type = 20, Variant = 0 },
+	{ IsBoss = function() return true end, GetBossID = function() return 12 end, Type = 20, Variant = 0 },
+	{ IsBoss = function() return true end, GetBossID = function() return 38 end, Type = 20, Variant = 0 },
+}
+frames(30)
+ROOM.clear = true
+ENTITIES = {}
+frames(5)
+ROOM.kind = 1; ROOM.bossId = 0
+frames(700)
+fire("MC_POST_GAME_END", true)
+local function bossNamesOf(row)
+	local out = {}
+	for chunk in tostring(row[21] or ""):gmatch("[^|]+") do
+		out[#out + 1] = chunk:match("^([^@]*)") or chunk
+	end
+	return out
+end
+local bn = bossNamesOf(newestRow(CAPTURED))
+if #bn ~= 1 or bn[1] ~= "超级撒但" then
+	error("超级撒但房只应记本体，实际：" .. table.concat(bn, " / "))
+end
+-- 双 Boss 房：两个都是本体，两个都要留
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+ROOM.kind, ROOM.clear = 5, false
+ROOM.bossId, ROOM.bossId2 = 1, 2
+ENTITIES = {
+	{ IsBoss = function() return true end, GetBossID = function() return 1 end, Type = 16, Variant = 0 },
+	{ IsBoss = function() return true end, GetBossID = function() return 2 end, Type = 16, Variant = 0 },
+}
+frames(30)
+ROOM.clear = true
+ENTITIES = {}
+frames(5)
+ROOM.kind = 1; ROOM.bossId, ROOM.bossId2 = 0, 0
+frames(700)
+fire("MC_POST_GAME_END", true)
+local bn2 = bossNamesOf(newestRow(CAPTURED))
+if #bn2 ~= 1 or bn2[1] ~= "萌死戳+拉里子虫" then
+	error("双 Boss 房应保留两个本体（合并名 A+B），实际：" .. table.concat(bn2, " / "))
+end
+print("Boss 房本体优先 校验通过")
+
+print("== 旧记录合并 Boss 名清理 ==")
+local function mkBossRow(bossCol)
+	local cols = {}
+	for i = 1, 42 do cols[i] = "" end
+	cols[1] = "2026-12-23 10:00:00"; cols[2] = "1"; cols[3] = "20"; cols[4] = "测试"
+	cols[5] = "普通"; cols[6] = "5"; cols[7] = "胜利"; cols[8] = "1"
+	cols[21] = bossCol
+	return table.concat(cols, "\t")
+end
+local tagLine = tostring(MODDATA_STORE):match("^(RA2\t[^\n]*\n)")
+if not tagLine then error("拿不到 ModData 目录标记") end
+FILES = {}
+MODDATA_STORE = tagLine .. "RA1\t1\t1\n" .. mkBossRow("精神错乱+饥荒骑士+死亡骑士@00:10@10@10") .. "\n"
+for k in pairs(callbacks) do callbacks[k] = nil end
+dofile(MOD_PATH)
+local tsvB = table.concat(FILES["mods/RunArchive/records/runs.tsv"] or {}, "")
+if not tsvB:find("精神错乱@00:10@10@10", 1, true) then
+	error("旧记录合并 Boss 名应只留本体：" .. tsvB)
+end
+if tsvB:find("饥荒骑士", 1, true) or tsvB:find("死亡骑士", 1, true) then
+	error("旧记录里的小 Boss 应被清掉：" .. tsvB)
+end
+print("旧记录合并 Boss 名清理 校验通过")

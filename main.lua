@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.43"
+local MOD_VERSION = "1.0.44"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -377,6 +377,10 @@ local function isBogusItemName(id, name)
 	return name == ("道具" .. tostring(id))
 end
 
+-- 独立 Boss 房（会召唤小 Boss 的）：旧记录里名字被拼成「本体+小 Boss+…」，
+-- 读档时只保留本体名字。双 Boss 房（两个都是本体）不在此列，不受影响。
+local SOLO_BOSS_NAMES = { "超级撒但", "精神错乱", "祸兽" }
+
 -- 道具 chunk 解析（items 列 / 重掷列共用）：id:name:count:quality:kind[:owner]
 local function parseItemChunk(chunk)
 	local id, name, count, quality, kind, owner = chunk:match("^(%-?%d+):(.-):(%d+):(%d+):(%d+):([%a]+)$")
@@ -456,6 +460,16 @@ local function deserialize(data)
 				end
 				local bosses = {}
 				for chunk in (f[21] or ""):gmatch("[^|]+") do
+					local bname, rest = chunk:match("^([^@]*)@(.*)$")
+					if bname and bname:find("+", 1, true) then
+						for _, keep in ipairs(SOLO_BOSS_NAMES) do
+							if bname:find(keep, 1, true) then
+								chunk = keep .. "@" .. rest
+								stateSanitized = true
+								break
+							end
+						end
+					end
 					bosses[#bosses + 1] = chunk
 				end
 				local activeSet = {}
@@ -2614,8 +2628,10 @@ end)
 
 -- Boss：房间清空才算击败。名字只能靠 bossID —— Entity:GetName() 不存在。
 -- pending.armed 用来区分「真打了 Boss 的房间」和「回头路过的空 Boss 房」。
+-- pending.byId 记下扫到的 bossID → 中文名（房间 bossID 命中时优先用它，名字更准）。
 local function scanBosses(pending)
 	pending.seen = pending.seen or {}
+	pending.byId = pending.byId or {}
 	local found = pending.seen
 	local okList, entities = pcall(Isaac.GetRoomEntities)
 	if not okList or type(entities) ~= "table" then
@@ -2633,6 +2649,9 @@ local function scanBosses(pending)
 			end
 			local kind = tonumber(entity.Type) or 0
 			local label = bossLabelById(bid, kind, tonumber(entity.Variant) or 0)
+			if bid > 0 and label then
+				pending.byId[bid] = pending.byId[bid] or label
+			end
 			if label and not found[label] then
 				found[label] = true
 				pending.names[#pending.names + 1] = label
@@ -2714,26 +2733,33 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 		return
 	end
 
-	if #pending.names == 0 then
-		-- 兜底：房间自己的 bossID（含双 Boss 房的第二个）
-		local ids = {}
-		local okA, a = pcall(function() return room:GetBossID() end)
-		a = tonumber(a)
-		if okA and a and a > 0 then ids[#ids + 1] = a end
-		local okB, b = pcall(function() return room:GetSecondBossID() end)
-		b = tonumber(b)
-		if okB and b and b > 0 then ids[#ids + 1] = b end
-		for _, bid in ipairs(ids) do
-			local label = bossLabelById(bid, 0, 0)
-			if label then
-				pending.names[#pending.names + 1] = label
-			end
+	-- 这一间房的「本体 Boss」以房间自带 bossID 为准（含双 Boss 房的第二个）：
+	-- 超级撒但 / 精神错乱 / 祸兽 房里召唤的小 Boss（天启四骑士等）也会 IsBoss，
+	-- 以前全扫进名字里拼成「XX+XXX+XXX」，现在有房间 bossID 时只用房间 bossID；
+	-- 拿不到 bossID 时才退回扫描到的 IsBoss 实体（mod Boss 等场合）。
+	local ids = {}
+	local okA, a = pcall(function() return room:GetBossID() end)
+	a = tonumber(a)
+	if okA and a and a > 0 then ids[#ids + 1] = a end
+	local okB, b = pcall(function() return room:GetSecondBossID() end)
+	b = tonumber(b)
+	if okB and b and b > 0 and b ~= a then ids[#ids + 1] = b end
+	local names = {}
+	for _, bid in ipairs(ids) do
+		local label = (pending.byId and pending.byId[bid]) or bossLabelById(bid, 0, 0)
+		if label and label ~= "" then
+			local dup = false
+			for _, n in ipairs(names) do if n == label then dup = true; break end end
+			if not dup then names[#names + 1] = label end
 		end
+	end
+	if #names == 0 then
+		names = pending.names
 	end
 
 	local ms = math.max(0, nowMs() - (pending.enteredMs or nowMs()))
 	local clock = string.format("%02d:%02d", math.floor(ms / 60000), math.floor(ms / 1000) % 60)
-	local name = (#pending.names > 0) and table.concat(pending.names, "+") or "未知Boss"
+	local name = (#names > 0) and table.concat(names, "+") or "未知Boss"
 	addBoss(string.format("%s@%s@%s@%d", name, clock, tostring(pending.kind or 0), math.floor(ms / 1000)))
 end)
 
