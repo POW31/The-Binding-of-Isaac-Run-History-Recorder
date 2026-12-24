@@ -1311,6 +1311,23 @@ if not gt:find("金色", 1, true) then error("金色饰品名字应标（金色�
 if tostring(gr[37]) ~= "58" then error("最终持有饰品应为基础 id 58：" .. tostring(gr[37])) end
 print("金色饰品 校验通过")
 
+print("== 金色饰品（未走碰撞拾取，仅结算快照持有）==")
+TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+ROOM_INDEX = 31
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+TRINKET_SLOTS = { [0] = 32826 }
+frames(20)
+frames(700)
+fire("MC_POST_GAME_END", true)
+local gr2 = newestRow(CAPTURED)
+local gt2 = tostring(gr2[33] or "")
+if not gt2:find("58:参孙的发髻（金色）:1", 1, true) then
+	error("快照路径也应记基础 id 58 +（金色）：" .. gt2)
+end
+if tostring(gr2[37]) ~= "58" then error("快照路径最终持有应为 58：" .. tostring(gr2[37])) end
+print("金色饰品快照路径 校验通过")
+
 print("== 旧记录金色饰品 / 幽灵 Boss 读档清理 ==")
 local function mkRowWith(trinketCol, finalTrinketCol, bossCol)
 	local cols = {}
@@ -1339,8 +1356,8 @@ if not tsvG:find("58:参孙的发髻（金色）:1", 1, true) then
 	error("读档后饰品名应纠正为中文 +（金色）：" .. tsvG)
 end
 if not tsvG:find("\t58\t", 1, true) then error("读档后最终持有饰品应为 58：" .. tsvG) end
-if tsvG:find("无头骑士", 1, true) or tsvG:find("妈妈@00:00", 1, true) then
-	error("旧记录里的 0 秒幽灵 Boss 应被清掉：" .. tsvG)
+if not tsvG:find("无头骑士@00:00@82@0", 1, true) or not tsvG:find("妈妈@00:00@45@0", 1, true) then
+	error("0 秒 Boss（debug 秒杀）是真实记录，读档时应保留：" .. tsvG)
 end
 if not tsvG:find("祸兽@00:35@951@35@100", 1, true) then
 	error("旧记录里的祸兽应保留：" .. tsvG)

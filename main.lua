@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.45"
+local MOD_VERSION = "1.0.46"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -495,14 +495,8 @@ local function deserialize(data)
 							end
 						end
 					end
-					-- 旧版在回溯等路线里走过「已经打过的空 Boss 房」时会误记一个 00:00 的幽灵 Boss
-					-- （如 妈妈@00:00@45@0）。真实 Boss 战不可能 0 秒结束，读档时直接清掉。
-					local _, _, _, bsec = tostring(chunk):match("^([^@]*)@([%d:]+)@(%-?%d+)@(%-?%d+)")
-					if bsec and tonumber(bsec) <= 0 then
-						stateSanitized = true
-					else
-						bosses[#bosses + 1] = chunk
-					end
+					-- 注：0 秒 Boss（debug 秒杀 / 速杀）是真实记录，不再清理；新逻辑下空 Boss 房路过本来就不会记
+					bosses[#bosses + 1] = chunk
 				end
 				local activeSet = {}
 				local finalActivesVal = (function()
@@ -3074,8 +3068,13 @@ local function snapshotOnePlayer(p, ghostHint)
 		local ok, trinket = pcall(function() return p:GetTrinket(slot) end)
 		trinket = tonumber(trinket)
 		if ok and trinket and trinket > 0 then
-			-- 金色饰品带 0x8000 标记，统一存基础 id（图标/名字/比对都按基础 id）
-			part.finalTrinkets[#part.finalTrinkets + 1] = trinketBaseId(trinket)
+			-- 金色饰品带 0x8000 标记，统一存基础 id（图标/名字/比对都按基础 id），另外记一下金色
+			local base, golden = trinketBaseId(trinket)
+			part.finalTrinkets[#part.finalTrinkets + 1] = base
+			if golden then
+				part.trinketGolden = part.trinketGolden or {}
+				part.trinketGolden[base] = true
+			end
 		end
 	end
 	for slot = 0, 2 do
@@ -3206,7 +3205,7 @@ captureSnapshot = function(player, ghostHint)
 
 	local snap = {
 		finalTrinkets = {}, finalActives = {}, finalItems = {}, forms = {}, shields = {},
-		trinketOwners = {}, activeOwners = {}, itemOwners = {},
+		trinketOwners = {}, activeOwners = {}, itemOwners = {}, trinketGolden = {},
 		ghostForm = main.ghost, ptype = ptype,
 		stats = main.stats, active = main.active, baby = main.baby,
 		heartsTotal = 0, altName = "", altStats = nil,
@@ -3216,6 +3215,9 @@ captureSnapshot = function(player, ghostHint)
 		for _, v in ipairs(part.finalTrinkets) do
 			addUnique(snap.finalTrinkets, v)
 			if code ~= "" and snap.trinketOwners[v] == nil then snap.trinketOwners[v] = code end
+		end
+		if part.trinketGolden then
+			for id in pairs(part.trinketGolden) do snap.trinketGolden[id] = true end
 		end
 		for _, v in ipairs(part.finalActives) do
 			addUnique(snap.finalActives, v)
@@ -3273,9 +3275,10 @@ local function isDualRerollSkip(ptype)
 		or ptype == TYPE_TAINTED_LAZARUS or ptype == TYPE_DEAD_TAINTED_LAZARUS
 end
 
-local function rerollEntryOf(id, owner, trinket)
+local function rerollEntryOf(id, owner, trinket, golden)
 	if trinket then
-		return { id = id, name = trinketName(id), count = 1, quality = 0, kind = 9, owner = tostring(owner or "") }
+		local nameId = golden and (id + TRINKET_GOLDEN_FLAG) or id
+		return { id = id, name = trinketName(nameId), count = 1, quality = 0, kind = 9, owner = tostring(owner or "") }
 	end
 	local quality, kind = 0, 0
 	local cfg = collectibleConfig(id)
@@ -3302,7 +3305,8 @@ local function recordReroll(snap)
 		entry[#entry + 1] = rerollEntryOf(id, snap.itemOwners and snap.itemOwners[id], false)
 	end
 	for _, id in ipairs(snap.finalTrinkets or {}) do
-		entry[#entry + 1] = rerollEntryOf(id, snap.trinketOwners and snap.trinketOwners[id], true)
+		local golden = snap.trinketGolden and snap.trinketGolden[id] == true
+		entry[#entry + 1] = rerollEntryOf(id, snap.trinketOwners and snap.trinketOwners[id], true, golden)
 	end
 	run.rerollLog[#run.rerollLog + 1] = entry
 
@@ -3410,7 +3414,10 @@ finalizeRun = function(result)
 		run.finalActives = snap.finalActives
 		run.finalItems = snap.finalItems
 		for _, id in ipairs(snap.finalTrinkets) do
-			addTrinket(id, snap.trinketOwners and snap.trinketOwners[id])
+			-- 金色饰品：带上 0x8000 标记传给 addTrinket，名字才会保留「（金色）」后缀
+			local raw = id
+			if snap.trinketGolden and snap.trinketGolden[id] then raw = id + TRINKET_GOLDEN_FLAG end
+			addTrinket(raw, snap.trinketOwners and snap.trinketOwners[id])
 		end
 		local function ensureItem(id, owner)
 			owner = tostring(owner or "")
