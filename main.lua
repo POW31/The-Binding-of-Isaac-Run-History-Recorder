@@ -1975,10 +1975,13 @@ local function addTrinket(id, owner)
 	if not run or not id or id < 0 then
 		return
 	end
-	local base = trinketBaseId(id)
+	local base, golden = trinketBaseId(id)
 	owner = tostring(owner or "")
 	for _, entry in ipairs(run.trinkets or {}) do
-		if trinketBaseId(entry.id) == base and tostring(entry.owner or "") == owner then
+		-- 同一饰品可能同时持有普通版和金色版：按（基础 id、是否金色、归属）去重
+		local entryGolden = type(entry.name) == "string" and entry.name:find("（金色）", 1, true) ~= nil
+		if trinketBaseId(entry.id) == base and entryGolden == golden
+			and tostring(entry.owner or "") == owner then
 			return
 		end
 	end
