@@ -111,7 +111,11 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 			if ($p.Count -ge 2) {
 				$ow = ""
 				if ($p.Count -ge 4) { $ow = [string]$p[3] }
-				$trinkets += [pscustomobject]@{ id = (Convert-BaseTrinketId ([int]$p[0])); name = $p[1]; owner = $ow }
+				# 旧记录里金色饰品是带 0x8000 标记的 id（如 32826 = 0x8000 | 58）：还原基础 id 并保留「（金色）」后缀
+				$rawTid = [int]$p[0]
+				$gtag = ""
+				if ($rawTid -ge 0x8000 -and $rawTid -lt 65536 -and ($rawTid % 0x8000) -gt 0) { $gtag = "（金色）" }
+				$trinkets += [pscustomobject]@{ id = (Convert-BaseTrinketId $rawTid); name = $p[1]; owner = $ow; gtag = $gtag }
 			}
 		}
 	}
@@ -247,6 +251,8 @@ foreach ($r in $runs) {
 			# 仍未翻译的本地化键（mod 饰品等）：去掉 # 与 _NAME，下划线换空格
 			$t.name = (($t.name -replace '^#', '') -replace '_NAME$', '') -replace '_', ' '
 		}
+		if ($t.gtag -and "$($t.name)" -notlike "*（金色）*") { $t.name = "$($t.name)" + $t.gtag }
+		if ($t.PSObject.Properties.Name -contains "gtag") { $t.PSObject.Properties.Remove("gtag") }
 	}
 	foreach ($it in $r.items) {
 		if ($it.name -like "#*") {
