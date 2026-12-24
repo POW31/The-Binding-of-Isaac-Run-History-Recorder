@@ -10,6 +10,13 @@ $tsvMod = Join-Path $here "runs.tsv"
 $tsvSave = Join-Path $game "data\runarchive\save1.dat"
 $out = Join-Path $here "records.js"
 
+# 金色饰品在引擎里的 id 带 TRINKET_GOLDEN_FLAG(0x8000) 标记（如 32826 = 0x8000 | 58），
+# 统一还原成基础 id，否则名字查不到（会显示 #SAMSONS_LOCK_NAME 这种本地化键）、图标也缺
+function Convert-BaseTrinketId([int]$v) {
+	if ($v -ge 0x8000 -and $v -lt 65536 -and ($v % 0x8000) -gt 0) { return $v - 0x8000 }
+	return $v
+}
+
 $dat = $null
 if (Test-Path -LiteralPath $tsvMod) { $dat = $tsvMod }
 elseif (Test-Path -LiteralPath $tsvSave) { $dat = $tsvSave }
@@ -63,11 +70,13 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 			$bn = $parts[0]
 			$bt = ""
 			if ($parts.Count -ge 2) { $bt = $parts[1] }
-			$bid = 0
-			if ($parts.Count -ge 3) { $bid = [int]$parts[2] }
+			$btType = 0
+			if ($parts.Count -ge 3) { $btType = [int]$parts[2] }
 			$bs = 0
 			if ($parts.Count -ge 4) { $bs = [int]$parts[3] }
-			$bosses += [pscustomobject]@{ name = $bn; time = $bt; type = $bid; sec = $bs }
+			$bId = 0
+			if ($parts.Count -ge 5) { $bId = [int]$parts[4] }
+			$bosses += [pscustomobject]@{ name = $bn; time = $bt; type = $btType; sec = $bs; bid = $bId }
 		}
 	}
 
@@ -102,7 +111,7 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 			if ($p.Count -ge 2) {
 				$ow = ""
 				if ($p.Count -ge 4) { $ow = [string]$p[3] }
-				$trinkets += [pscustomobject]@{ id = [int]$p[0]; name = $p[1]; owner = $ow }
+				$trinkets += [pscustomobject]@{ id = (Convert-BaseTrinketId ([int]$p[0])); name = $p[1]; owner = $ow }
 			}
 		}
 	}
@@ -110,7 +119,7 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 	# 第 37-40 列：最终持有的饰品/主动/道具 id（逗号分隔）与种子串
 	$finalTrinkets = @()
 	if ($f.Count -ge 37 -and $f[36]) {
-		$finalTrinkets = @($f[36].Split(",") | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+		$finalTrinkets = @($f[36].Split(",") | Where-Object { $_ -match '^\d+$' } | ForEach-Object { Convert-BaseTrinketId ([int]$_) })
 	}
 	$finalActives = @()
 	if ($f.Count -ge 38 -and $f[37]) {
@@ -157,7 +166,9 @@ for ($i = 1; $i -lt $lines.Count; $i++) {
 					$q = 0; if ($p.Count -ge 4) { $q = [int]$p[3] }
 					$k = 0; if ($p.Count -ge 5) { $k = [int]$p[4] }
 					$ow = ""; if ($p.Count -ge 6) { $ow = [string]$p[5] }
-					$entry += [pscustomobject]@{ id = [int]$p[0]; name = $p[1]; count = [int]$p[2]; quality = $q; kind = $k; owner = $ow }
+					$iid = [int]$p[0]
+					if ($k -eq 9) { $iid = Convert-BaseTrinketId $iid }
+					$entry += [pscustomobject]@{ id = $iid; name = $p[1]; count = [int]$p[2]; quality = $q; kind = $k; owner = $ow }
 				}
 			}
 			if ($entry.Count -gt 0) { $rerollLog += ,$entry }
@@ -232,6 +243,15 @@ foreach ($r in $runs) {
 		if ($t.name -like "#*" -and $nameMap.ContainsKey("trinket_" + [string]$t.id)) {
 			$t.name = $nameMap["trinket_" + [string]$t.id]
 		}
+		if ($t.name -like "#*") {
+			# 仍未翻译的本地化键（mod 饰品等）：去掉 # 与 _NAME，下划线换空格
+			$t.name = (($t.name -replace '^#', '') -replace '_NAME$', '') -replace '_', ' '
+		}
+	}
+	foreach ($it in $r.items) {
+		if ($it.name -like "#*") {
+			$it.name = (($it.name -replace '^#', '') -replace '_NAME$', '') -replace '_', ' '
+		}
 	}
 }
 
@@ -301,7 +321,10 @@ foreach ($r in $runs) {
 	$needed["char_" + [string]$r.charId] = 1
 	foreach ($it in $r.items) { $needed[[string]$it.id] = 1 }
 	foreach ($t in $r.trinkets) { $needed["trinket_" + [string]$t.id] = 1 }
-	foreach ($b in $r.bosses) { if ($b.type) { $needed["boss_" + [string]$b.type] = 1 } }
+	foreach ($b in $r.bosses) {
+		if ($b.type) { $needed["boss_" + [string]$b.type] = 1 }
+		if ($b.bid) { $needed["bossid_" + [string]$b.bid] = 1 }
+	}
 	foreach ($e in $r.rerollLog) {
 		foreach ($it in $e) {
 			if ([int]$it.kind -eq 9) { $needed["trinket_" + [string]$it.id] = 1 }

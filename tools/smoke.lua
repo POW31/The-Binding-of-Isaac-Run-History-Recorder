@@ -129,8 +129,10 @@ function ROOM.GetSecondBossID(self) return self.bossId2 end
 function ROOM.GetFrameCount(self) return 100 end
 
 LEVEL = { stage = 1 }
+ROOM_INDEX = 0
 function LEVEL.GetStage(self) return self.stage end
 function LEVEL.GetAbsoluteStage(self) return self.stage end
+function LEVEL.GetCurrentRoomIndex(self) return ROOM_INDEX end
 
 GAME = { level = LEVEL }
 function GAME.GetRoom() return ROOM end
@@ -1215,3 +1217,132 @@ if tsvB:find("饥荒骑士", 1, true) or tsvB:find("死亡骑士", 1, true) then
 	error("旧记录里的小 Boss 应被清掉：" .. tsvB)
 end
 print("旧记录合并 Boss 名清理 校验通过")
+
+print("== 回溯：空 Boss 房不再记 0 秒幽灵 Boss ==")
+for k in pairs(callbacks) do callbacks[k] = nil end
+dofile(MOD_PATH)
+COLLECTIBLE_OWNED = {}
+PLAYER._owned = nil; PLAYER._trinkets = nil; PLAYER._actives = nil; PLAYER._twin = nil
+TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
+PLAYER._type = 7; CHALLENGE = 0
+ROOM.kind, ROOM.backdrop, ROOM.clear = 1, 1, true
+ROOM.bossId, ROOM.bossId2 = 0, 0
+ROOM_INDEX = 10
+ENTITIES = {}
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+-- 回溯路线里路过一个已经打过的空 Boss 房：刚进房 IsClear 暂时 false、场上没有 Boss 实体，随后 clear
+ROOM.kind, ROOM.clear = 5, false
+ROOM.bossId = 45
+ROOM_INDEX = 11
+ENTITIES = {}
+frames(2)
+ROOM.clear = true
+frames(30)
+ROOM.kind = 1; ROOM.bossId = 0
+ROOM_INDEX = 12
+frames(700)
+fire("MC_POST_GAME_END", true)
+local er = newestRow(CAPTURED)
+if tostring(er[21] or "") ~= "" then
+	error("空 Boss 房不应产生 0 秒幽灵 Boss：[" .. tostring(er[21]) .. "]")
+end
+print("空 Boss 房不记幽灵 校验通过")
+
+print("== 回溯：教条不记，只记祸兽（通关瞬间补记）==")
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+-- 教条房：普通房间类型 + 教条实体（950）→ 不记录
+ROOM.kind, ROOM.clear = 1, false
+ROOM.bossId, ROOM.bossId2 = 99, 0
+ROOM_INDEX = 20
+ENTITIES = {
+	{ IsBoss = function() return true end, GetBossID = function() return 99 end, Type = 950, Variant = 0 },
+}
+frames(60)
+ROOM.clear = true
+ENTITIES = {}
+frames(30)
+-- 祸兽房：祸兽本体（951.0） + 背景/超级四骑士变体（不该被记）；房间一直不 clear，打死直接通关
+ROOM.kind, ROOM.clear = 1, false
+ROOM.bossId = 0
+ROOM_INDEX = 21
+ENTITIES = {
+	{ IsBoss = function() return true end, GetBossID = function() return 100 end, Type = 951, Variant = 0 },
+	{ IsBoss = function() return true end, GetBossID = function() return 0 end, Type = 951, Variant = 100 },
+	{ IsBoss = function() return true end, GetBossID = function() return 0 end, Type = 951, Variant = 10 },
+}
+frames(800)
+fire("MC_POST_GAME_END", false)   -- 通关（IsGameOver=false → 胜利）
+local hr = newestRow(CAPTURED)
+local hb = tostring(hr[21] or "")
+if hb:find("教条", 1, true) then error("教条不该记录：" .. hb) end
+if not hb:find("祸兽@", 1, true) then error("祸兽应被补记进 Boss 列表：" .. hb) end
+if hb:find("+", 1, true) then error("祸兽房只应记本体，不能拼小 Boss：" .. hb) end
+if not hb:find("@951@%d+@100$", 1) then error("祸兽应带实体类型 951 与 bossID 100：" .. hb) end
+print("教条跳过/祸兽记录 校验通过")
+
+print("== 金色饰品：去掉 0x8000 标记 ==")
+COLLECTIBLE_OWNED = {}
+PLAYER._owned = nil; PLAYER._trinkets = nil; PLAYER._actives = nil; PLAYER._twin = nil
+TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
+PLAYER._type = 7; CHALLENGE = 0
+ROOM.kind, ROOM.backdrop, ROOM.clear = 1, 1, true
+ROOM.bossId, ROOM.bossId2 = 0, 0
+ROOM_INDEX = 30
+ENTITIES = {}
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+-- 金色「参孙的发髻」：58 + 0x8000 = 32826
+fire("MC_PRE_PICKUP_COLLISION", { Variant = 350, SubType = 32826 }, PLAYER)
+TRINKET_SLOTS = { [0] = 32826 }
+frames(20)
+frames(700)
+fire("MC_POST_GAME_END", true)
+local gr = newestRow(CAPTURED)
+local gt = tostring(gr[33] or "")
+if not gt:find("^58:", 1) then error("金色饰品应按基础 id 58 记录：" .. gt) end
+if gt:find("32826", 1, true) then error("饰品列不应再出现 32826：" .. gt) end
+if gt:find("#", 1, true) then error("饰品名不应残留本地化键：" .. gt) end
+if not gt:find("参孙", 1, true) then error("应为中文名 参孙的发髻：" .. gt) end
+if not gt:find("金色", 1, true) then error("金色饰品名字应标（金色）：" .. gt) end
+if tostring(gr[37]) ~= "58" then error("最终持有饰品应为基础 id 58：" .. tostring(gr[37])) end
+print("金色饰品 校验通过")
+
+print("== 旧记录金色饰品 / 幽灵 Boss 读档清理 ==")
+local function mkRowWith(trinketCol, finalTrinketCol, bossCol)
+	local cols = {}
+	for i = 1, 43 do cols[i] = "" end
+	local base = { "2026-12-24 17:14:13", "1", "0", "以撒", "普通", "13", "胜利", "1",
+		"5.0", "2.7", "6.5", "1.00", "1.00", "0.0", "6", "0", "3", "1", "0" }
+	for i = 1, #base do cols[i] = base[i] end
+	cols[21] = bossCol
+	cols[33] = trinketCol
+	cols[37] = finalTrinketCol
+	return table.concat(cols, "\t")
+end
+local tagLine3 = tostring(MODDATA_STORE):match("^(RA2\t[^\n]*\n)")
+if not tagLine3 then error("拿不到 ModData 目录标记") end
+FILES = {}
+MODDATA_STORE = tagLine3 .. "RA1\t1\t1\n" .. mkRowWith(
+	"32826:#SAMSONS_LOCK_NAME:1",
+	"32826",
+	"无头骑士@00:00@82@0|肉山幼崽头目@00:00@237@0|妈妈@00:00@45@0|祸兽@00:35@951@35@100"
+) .. "\n"
+for k in pairs(callbacks) do callbacks[k] = nil end
+dofile(MOD_PATH)
+local tsvG = table.concat(FILES["mods/RunArchive/records/runs.tsv"] or {}, "")
+if tsvG:find("32826", 1, true) then error("读档后金色饰品应还原为基础 id：" .. tsvG) end
+if not tsvG:find("58:参孙的发髻（金色）:1", 1, true) then
+	error("读档后饰品名应纠正为中文 +（金色）：" .. tsvG)
+end
+if not tsvG:find("\t58\t", 1, true) then error("读档后最终持有饰品应为 58：" .. tsvG) end
+if tsvG:find("无头骑士", 1, true) or tsvG:find("妈妈@00:00", 1, true) then
+	error("旧记录里的 0 秒幽灵 Boss 应被清掉：" .. tsvG)
+end
+if not tsvG:find("祸兽@00:35@951@35@100", 1, true) then
+	error("旧记录里的祸兽应保留：" .. tsvG)
+end
+print("旧记录读档清理 校验通过")

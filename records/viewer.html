@@ -497,6 +497,20 @@
 		}
 		return [];
 	}
+
+	// 金色饰品在引擎里是「TrinketType | TRINKET_GOLDEN_FLAG(0x8000)」（如 32826 = 0x8000 | 58）。
+	// 旧记录直接存了带标记的 id，这里统一还原成基础 id 去查图标/名字。
+	var TRINKET_GOLDEN_FLAG = 0x8000;
+	function baseTrinketId(v) {
+		var n = Number(v) || 0;
+		if (n >= TRINKET_GOLDEN_FLAG && n < 65536 && (n % TRINKET_GOLDEN_FLAG) > 0) return n - TRINKET_GOLDEN_FLAG;
+		return n;
+	}
+	// 没翻译的本地化键（#SAMSONS_LOCK_NAME）→ Samson's Lock
+	function prettyKeyName(s) {
+		return String(s).replace(/^#/, "").replace(/_NAME$/i, "").replace(/_/g, " ")
+			.toLowerCase().replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+	}
 	// 兼容旧记录：以前层号用 LevelStage 全局序号（洞穴3/4、深牢5/6、子宫7/8），
 	// 统一折算成每章 I/II（数字 > 2 时按 ((n-1)%2)+1 收回 1/2）
 	function fixFloor(seg) {
@@ -530,8 +544,19 @@
 		var altStats = (r.altStats && typeof r.altStats === "object") ? r.altStats : null;
 		// 重掷历史（D4 / D100 / 堕化伊甸受伤…）：数组的数组，每次是重掷后的持有结果
 		var rerollLog = asArr(r.rerollLog).map(function (entry) {
-			return asArr(entry).map(function (it) { return Object.assign({}, it); });
+			return asArr(entry).map(function (it) {
+				var cp = Object.assign({}, it);
+				if (Number(cp.kind) === 9) cp.id = baseTrinketId(cp.id);
+				return cp;
+			});
 		}).filter(function (entry) { return entry.length > 0; });
+		// 饰品：金色饰品带 0x8000 标记，还原成基础 id 才能查到图标与中文名
+		var trinkets = asArr(r.trinkets).map(function (t) {
+			var cp = Object.assign({}, t);
+			cp.id = baseTrinketId(cp.id);
+			if (typeof cp.name === "string" && cp.name.charAt(0) === "#") cp.name = prettyKeyName(cp.name);
+			return cp;
+		});
 		return {
 			time: r.time, date: r.date, day: r.day,
 			charId: r.charId, startChar: r.startChar, char: r.char,
@@ -540,7 +565,7 @@
 			duration: r.duration, active: r.active, baby: r.baby, heartsTotal: r.heartsTotal,
 			killer: r.killer,
 			route: asArr(r.route).map(fixFloor), forms: asArr(r.forms), shields: asArr(r.shields),
-			items: items, trinkets: asArr(r.trinkets),
+			items: items, trinkets: trinkets,
 			// 旧记录里超级撒但/精神错乱/祸兽房会把召唤的小 Boss 拼进名字（XX+XXX+…）→ 只留本体
 			bosses: asArr(r.bosses).map(function (b) {
 				var SOLO = ["超级撒但", "超级撒旦", "精神错乱", "祸兽"];
@@ -555,7 +580,7 @@
 				}
 				return b;
 			}),
-			finalTrinkets: asArr(r.finalTrinkets).map(Number),
+			finalTrinkets: asArr(r.finalTrinkets).map(baseTrinketId),
 			finalActives: keepFinal(r.finalActives, false),
 			finalItems: keepFinal(r.finalItems, true),
 			rerollLog: rerollLog,
@@ -1302,11 +1327,20 @@
 			}
 			if (!b.name || b.name === "未知Boss") return;
 			var t = el("span", "tag boss");
-			if (b.type) {
+			// 优先用 bossID 的图标（bossid_<bossID>，能区分 102 的以撒/???、237 的幼崽/粪山等）；
+			// 旧记录只有实体类型 type，退回 boss_<type>
+			if (b.bid || b.type) {
 				var bi = el("img");
-				bi.src = ico("boss_" + b.type);
+				var primary = b.bid ? ("bossid_" + b.bid) : ("boss_" + b.type);
+				bi.src = ico(primary);
 				bi.alt = "";
-				bi.onerror = function () { bi.style.display = "none"; };
+				bi.onerror = function () {
+					if (bi.src && b.type && primary !== ("boss_" + b.type)) {
+						bi.src = ico("boss_" + b.type);
+					} else {
+						bi.style.display = "none";
+					}
+				};
 				t.appendChild(bi);
 			}
 			t.appendChild(el("span", null, b.name + (b.time ? "  " + b.time : "")));

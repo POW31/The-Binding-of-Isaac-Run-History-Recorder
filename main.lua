@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.44"
+local MOD_VERSION = "1.0.45"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -371,6 +371,21 @@ local function splitFields(line)
 	return out
 end
 
+-- 金色饰品在引擎里的 id = 基础 TrinketType | TRINKET_GOLDEN_FLAG(0x8000)，例如 32826 = 0x8000 | 58。
+-- 记录、查名字/图标、比对是否持有都必须用基础 id，否则：
+--   ① 名字查不到，退回 ItemConfig 里的原始本地化键（界面上显示 #SAMSONS_LOCK_NAME 这种「编码」）；
+--   ② 图标 trinket_32826 不存在，显示空白；
+--   ③ 最终持有 / 拾取去重对不上同一个饰品。
+local TRINKET_GOLDEN_FLAG = 0x8000
+
+local function trinketBaseId(id)
+	id = tonumber(id) or 0
+	if id >= TRINKET_GOLDEN_FLAG and id < 65536 and (id % TRINKET_GOLDEN_FLAG) > 0 then
+		return id - TRINKET_GOLDEN_FLAG, true
+	end
+	return id, false
+end
+
 local stateSanitized = false   -- 读档时清掉了旧版假道具，需要回写
 
 local function isBogusItemName(id, name)
@@ -406,7 +421,17 @@ local function parseRerollLog(raw)
 		local entry = {}
 		for chunk in seg:gmatch("[^|]+") do
 			local it = parseItemChunk(chunk)
-			if it then entry[#entry + 1] = it end
+			if it then
+				if it.kind == 9 then
+					-- 重掷记录里的饰品也可能是金色饰品（带 0x8000 标记）
+					local base = trinketBaseId(it.id)
+					if base ~= it.id then
+						it.id = base
+						stateSanitized = true
+					end
+				end
+				entry[#entry + 1] = it
+			end
 		end
 		if #entry > 0 then log[#log + 1] = entry end
 	end
@@ -470,7 +495,14 @@ local function deserialize(data)
 							end
 						end
 					end
-					bosses[#bosses + 1] = chunk
+					-- 旧版在回溯等路线里走过「已经打过的空 Boss 房」时会误记一个 00:00 的幽灵 Boss
+					-- （如 妈妈@00:00@45@0）。真实 Boss 战不可能 0 秒结束，读档时直接清掉。
+					local _, _, _, bsec = tostring(chunk):match("^([^@]*)@([%d:]+)@(%-?%d+)@(%-?%d+)")
+					if bsec and tonumber(bsec) <= 0 then
+						stateSanitized = true
+					else
+						bosses[#bosses + 1] = chunk
+					end
 				end
 				local activeSet = {}
 				local finalActivesVal = (function()
@@ -517,8 +549,13 @@ local function deserialize(data)
 								id, name = chunk:match("^(%d+):(.*):%d+$")
 							end
 							if id then
-								list[#list + 1] = { id = tonumber(id), name = name,
-									owner = tostring(owner or "") }
+								local rawTrinket = tonumber(id)
+								local base, golden = trinketBaseId(rawTrinket)
+								if base ~= rawTrinket then
+									stateSanitized = true   -- 旧记录里的金色饰品（带 0x8000 标记）还原成基础 id
+								end
+								list[#list + 1] = { id = base, name = name,
+									owner = tostring(owner or ""), golden = golden }
 							end
 						end
 						return list
@@ -544,7 +581,12 @@ local function deserialize(data)
 					rotten = tonumber(f[36]) or 0,
 					finalTrinkets = (function()
 						local list = {}
-						for seg in tostring(f[37] or ""):gmatch("%d+") do list[#list + 1] = tonumber(seg) end
+						for seg in tostring(f[37] or ""):gmatch("%d+") do
+							local v = tonumber(seg)
+							local base = trinketBaseId(v)
+							if base ~= v then stateSanitized = true end
+							list[#list + 1] = base
+						end
 						return list
 					end)(),
 					finalActives = finalActivesVal,
@@ -1850,6 +1892,32 @@ local function eidItemName(id)
 	return nil
 end
 
+-- 没翻译的本地化键（#SAMSONS_LOCK_NAME）→ 可读兜底名 Samson's Lock
+local function prettyLocKey(s)
+	s = tostring(s or ""):gsub("^#", ""):gsub("_NAME$", ""):gsub("_", " ")
+	s = s:gsub("(%a)(%w*)", function(a, b) return a:upper() .. b:lower() end)
+	return s
+end
+
+local function playerHasTrinket(player, id)
+	if not player then
+		return false
+	end
+	local base = trinketBaseId(id)
+	for slot = 0, 3 do
+		local ok, t = pcall(function() return player:GetTrinket(slot) end)
+		if ok and tonumber(t) and trinketBaseId(t) == base then
+			return true
+		end
+	end
+	local ok, has = pcall(function() return player:HasTrinket(base) end)
+	if ok and has then
+		return true
+	end
+	local ok2, has2 = pcall(function() return player:HasTrinket(base + TRINKET_GOLDEN_FLAG) end)
+	return ok2 and has2 == true
+end
+
 local function itemName(id)
 	local name = ZH_ITEM_NAMES[id] or eidItemName(id)
 	if name then
@@ -1862,6 +1930,9 @@ local function itemName(id)
 			name = cfg.Name
 		end
 	end)
+	if type(name) == "string" and name:sub(1, 1) == "#" then
+		name = prettyLocKey(name)
+	end
 
 	return name or ("道具" .. tostring(id))
 end
@@ -1884,31 +1955,41 @@ local function eidTrinketName(id)
 end
 
 local function trinketName(id)
-	local name = ZH_TRINKET_NAMES[id] or eidTrinketName(id)
-	if name then
-		return name
+	local base, golden = trinketBaseId(id)
+	local name = ZH_TRINKET_NAMES[base] or eidTrinketName(base)
+	if not name then
+		pcall(function()
+			local cfg = Isaac.GetItemConfig():GetTrinket(base)
+			if cfg and cfg.Name and cfg.Name ~= "" then
+				name = cfg.Name
+			end
+		end)
 	end
-	pcall(function()
-		local cfg = Isaac.GetItemConfig():GetTrinket(id)
-		if cfg and cfg.Name and cfg.Name ~= "" then
-			name = cfg.Name
-		end
-	end)
-	return name or ("饰品" .. tostring(id))
+	if not name or name == "" then
+		name = "饰品" .. tostring(base)
+	end
+	if type(name) == "string" and name:sub(1, 1) == "#" then
+		name = prettyLocKey(name)
+	end
+	if golden then
+		name = name .. "（金色）"
+	end
+	return name
 end
 
 local function addTrinket(id, owner)
 	if not run or not id or id < 0 then
 		return
 	end
+	local base = trinketBaseId(id)
 	owner = tostring(owner or "")
 	for _, entry in ipairs(run.trinkets or {}) do
-		if entry.id == id and tostring(entry.owner or "") == owner then
+		if trinketBaseId(entry.id) == base and tostring(entry.owner or "") == owner then
 			return
 		end
 	end
 	run.trinkets = run.trinkets or {}
-	run.trinkets[#run.trinkets + 1] = { id = id, name = trinketName(id), owner = owner }
+	run.trinkets[#run.trinkets + 1] = { id = base, name = trinketName(id), owner = owner }
 end
 
 local GLITCHED_ID_MIN = 2147483648   -- 错误道具的乱码 id（如 4294967295）
@@ -1938,7 +2019,8 @@ local function trinketConfig(id)
 	if not okIc or not ic then
 		return nil
 	end
-	local ok, cfg = pcall(function() return ic:GetTrinket(id) end)
+	local base = trinketBaseId(id)
+	local ok, cfg = pcall(function() return ic:GetTrinket(base) end)
 	if ok then
 		return cfg
 	end
@@ -2535,7 +2617,7 @@ local function pickupAcquired(player, p)
 		end
 		return false
 	end
-	local okHas, has = pcall(function() return player:HasTrinket(p.id) end)
+	local okHas, has = pcall(function() return playerHasTrinket(player, p.id) end)
 	return (okHas and has == true and not p.had) == true
 end
 
@@ -2560,7 +2642,7 @@ local function flushPickups()
 			if p.kind == "item" then
 				addItem(p.id, p.owner)
 			else
-				addTrinket(p.id, p.owner)
+				addTrinket(p.rawId or p.id, p.owner)
 			end
 			table.remove(pendingPickups, i)
 		elseif frame > p.deadline then
@@ -2580,7 +2662,8 @@ mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collid
 		return nil
 	end
 	local variant = pickup.Variant
-	local id = tonumber(pickup.SubType) or 0
+	local rawId = tonumber(pickup.SubType) or 0
+	local id = rawId
 	if id <= 0 then
 		return nil                      -- 空台座（拿完以后还会一直撞），忽略
 	end
@@ -2594,6 +2677,8 @@ mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collid
 		end
 	elseif variant == PickupVariant.PICKUP_TRINKET then
 		kind = "trinket"
+		-- 金色饰品带 0x8000 标记：统一用基础 id 校验/记录，rawId 留着给名字加「（金色）」
+		id = trinketBaseId(id)
 		if not trinketConfig(id) then
 			return nil
 		end
@@ -2614,21 +2699,38 @@ mod:AddCallback(ModCallbacks.MC_PRE_PICKUP_COLLISION, function(_, pickup, collid
 			before = player:GetCollectibleNum(id) or 0
 			had = player:HasCollectible(id) == true
 		else
-			had = player:HasTrinket(id) == true
+			had = playerHasTrinket(player, id) == true
 		end
 	end)
 
 	pendingPickups[#pendingPickups + 1] = {
-		kind = kind, id = id, player = player, owner = ownerCodeForPlayer(player),
+		kind = kind, id = id, rawId = rawId, player = player, owner = ownerCodeForPlayer(player),
 		before = tonumber(before) or 0, had = had == true,
 		deadline = Isaac.GetFrameCount() + PICKUP_TIMEOUT,
 	}
 	return nil
 end)
 
--- Boss：房间清空才算击败。名字只能靠 bossID —— Entity:GetName() 不存在。
--- pending.armed 用来区分「真打了 Boss 的房间」和「回头路过的空 Boss 房」。
--- pending.byId 记下扫到的 bossID → 中文名（房间 bossID 命中时优先用它，名字更准）。
+-- Boss：房间清空（或通关结算瞬间）才算击败。名字只能靠 bossID —— Entity:GetName() 不存在。
+-- 以前只认 ROOM_BOSS 房 +「房间没清空就 armed」，有两个问题：
+--   ① 回溯路线里会走过「已经打过的空 Boss 房」：进房瞬间 IsClear() 还是 false 就把 pending 置为 armed，
+--      随后房间是 clear 的 → 记成「妈妈@00:00」这种 0 秒幽灵 Boss。现在必须真的扫到 Boss 实体才 armed；
+--   ② 回溯线的教条 / 祸兽不在普通 Boss 房（而且祸兽一死直接通关，房间来不及变 clear）→ 以前整个漏记。
+--      现在任何房间都扫；教条（950）不记、只记祸兽（951 本体 variant 0）；通关结算时把还没记的 pending 补上。
+local BOSS_SKIP_TYPES = { [950] = true }   -- 教条（含 Dogma's TV / 天使形态）：不记录
+local BEAST_TYPE = 951                      -- 祸兽本体 variant 0；背景 / 超级四骑士 / 灵魂等变体不记
+local BOSS_SKIP_ROOMS = { [17] = true }     -- RoomType.ROOM_BOSSRUSH
+
+local function bossEntityRecordable(kind, variant)
+	if BOSS_SKIP_TYPES[kind] then
+		return false
+	end
+	if kind == BEAST_TYPE and variant ~= 0 then
+		return false
+	end
+	return true
+end
+
 local function scanBosses(pending)
 	pending.seen = pending.seen or {}
 	pending.byId = pending.byId or {}
@@ -2641,24 +2743,73 @@ local function scanBosses(pending)
 		local isBoss = false
 		pcall(function() isBoss = entity:IsBoss() end)
 		if isBoss then
-			pending.armed = true
-			local bid = 0
-			local okId, id = pcall(function() return entity:GetBossID() end)
-			if okId then
-				bid = tonumber(id) or 0
-			end
 			local kind = tonumber(entity.Type) or 0
-			local label = bossLabelById(bid, kind, tonumber(entity.Variant) or 0)
-			if bid > 0 and label then
-				pending.byId[bid] = pending.byId[bid] or label
-			end
-			if label and not found[label] then
-				found[label] = true
-				pending.names[#pending.names + 1] = label
-				pending.kind = pending.kind or kind
+			local variant = tonumber(entity.Variant) or 0
+			if bossEntityRecordable(kind, variant) then
+				local bid = 0
+				local okId, id = pcall(function() return entity:GetBossID() end)
+				if okId then
+					bid = tonumber(id) or 0
+				end
+				local label = bossLabelById(bid, kind, variant)
+				if label then
+					pending.armed = true
+					if bid > 0 then
+						pending.byId[bid] = pending.byId[bid] or label
+						pending.iconBid = pending.iconBid or bid
+					end
+					if not found[label] then
+						found[label] = true
+						pending.names[#pending.names + 1] = label
+						pending.kind = pending.kind or kind
+					end
+				end
 			end
 		end
 	end
+end
+
+-- 把一间房里打完的 Boss 写进记录。
+-- 这一间房的「本体 Boss」以房间自带 bossID 为准（含双 Boss 房的第二个）：
+-- 超级撒但 / 精神错乱 房里召唤的小 Boss（天启四骑士等）也会 IsBoss，
+-- 有房间 bossID 时只用房间 bossID；拿不到 bossID 时（如家中的祸兽房）退回扫描到的 IsBoss 实体。
+local function flushBossPending(pending, room)
+	if not pending or not pending.armed then
+		return
+	end
+	local ids = {}
+	if room then
+		local okA, a = pcall(function() return room:GetBossID() end)
+		a = tonumber(a)
+		if okA and a and a > 0 then ids[#ids + 1] = a end
+		local okB, b = pcall(function() return room:GetSecondBossID() end)
+		b = tonumber(b)
+		if okB and b and b > 0 and b ~= a then ids[#ids + 1] = b end
+	end
+	local names = {}
+	for _, bid in ipairs(ids) do
+		local label = (pending.byId and pending.byId[bid]) or bossLabelById(bid, 0, 0)
+		if label and label ~= "" then
+			local dup = false
+			for _, n in ipairs(names) do if n == label then dup = true; break end end
+			if not dup then names[#names + 1] = label end
+		end
+	end
+	if #names == 0 then
+		names = pending.names
+	end
+	if #names == 0 then
+		return
+	end
+	local iconBid = (ids[1] and tonumber(ids[1])) or pending.iconBid or 0
+	local ms = math.max(0, nowMs() - (pending.enteredMs or nowMs()))
+	local clock = string.format("%02d:%02d", math.floor(ms / 60000), math.floor(ms / 1000) % 60)
+	local sec = math.floor(ms / 1000)
+	local base = string.format("%s@%s@%s@%d", table.concat(names, "+"), clock, tostring(pending.kind or 0), sec)
+	if iconBid and iconBid > 0 then
+		base = base .. "@" .. string.format("%d", iconBid)
+	end
+	addBoss(base)
 end
 
 -- 每帧：同步 MCM 开关 → 确认拾取 → 采样本层路线 → 扫 Boss 房是否打完
@@ -2710,21 +2861,37 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 	if not room then
 		return
 	end
-	if room:GetType() ~= RoomType.ROOM_BOSS then
+	local rtype = room:GetType()
+	if BOSS_SKIP_ROOMS[rtype] then
+		-- Boss Rush 等挑战房：不记录（一波波小 Boss 拼起来没意义）
 		run.pendingBoss = nil
 		return
 	end
-
+	-- 记录当前房间身份：切房就作废上一间房没结算的 pending，空 Boss 房路过不会留下痕迹
+	local roomId = nil
+	pcall(function() roomId = Game():GetLevel():GetCurrentRoomIndex() end)
+	roomId = tonumber(roomId) or 0
 	local pending = run.pendingBoss
+	if pending and pending.roomId ~= roomId then
+		run.pendingBoss = nil
+		pending = nil
+	end
 	if not pending then
-		pending = { names = {}, seen = {}, kind = nil, armed = false, enteredMs = nowMs() }
+		pending = { names = {}, seen = {}, kind = nil, armed = false, enteredMs = nowMs(), roomId = roomId }
 		run.pendingBoss = pending
 	end
 
 	scanBosses(pending)
 
 	if not room:IsClear() then
-		pending.armed = true
+		-- 兜底：个别 mod Boss 没在 entities2.xml 里标 boss="1"（IsBoss() 为 false）。
+		-- 只在真正的 Boss 房、且场上确实有敌人才 armed——空 Boss 房刚进房时 IsClear() 也会短暂为 false。
+		if not pending.armed and rtype == RoomType.ROOM_BOSS then
+			local okC, cnt = pcall(function() return Isaac.CountEnemies() end)
+			if okC and (tonumber(cnt) or 0) > 0 then
+				pending.armed = true
+			end
+		end
 		return
 	end
 
@@ -2732,35 +2899,7 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 	if not pending.armed then
 		return
 	end
-
-	-- 这一间房的「本体 Boss」以房间自带 bossID 为准（含双 Boss 房的第二个）：
-	-- 超级撒但 / 精神错乱 / 祸兽 房里召唤的小 Boss（天启四骑士等）也会 IsBoss，
-	-- 以前全扫进名字里拼成「XX+XXX+XXX」，现在有房间 bossID 时只用房间 bossID；
-	-- 拿不到 bossID 时才退回扫描到的 IsBoss 实体（mod Boss 等场合）。
-	local ids = {}
-	local okA, a = pcall(function() return room:GetBossID() end)
-	a = tonumber(a)
-	if okA and a and a > 0 then ids[#ids + 1] = a end
-	local okB, b = pcall(function() return room:GetSecondBossID() end)
-	b = tonumber(b)
-	if okB and b and b > 0 and b ~= a then ids[#ids + 1] = b end
-	local names = {}
-	for _, bid in ipairs(ids) do
-		local label = (pending.byId and pending.byId[bid]) or bossLabelById(bid, 0, 0)
-		if label and label ~= "" then
-			local dup = false
-			for _, n in ipairs(names) do if n == label then dup = true; break end end
-			if not dup then names[#names + 1] = label end
-		end
-	end
-	if #names == 0 then
-		names = pending.names
-	end
-
-	local ms = math.max(0, nowMs() - (pending.enteredMs or nowMs()))
-	local clock = string.format("%02d:%02d", math.floor(ms / 60000), math.floor(ms / 1000) % 60)
-	local name = (#names > 0) and table.concat(names, "+") or "未知Boss"
-	addBoss(string.format("%s@%s@%s@%d", name, clock, tostring(pending.kind or 0), math.floor(ms / 1000)))
+	flushBossPending(pending, room)
 end)
 
 mod:AddCallback(ModCallbacks.MC_POST_NEW_LEVEL, function()
@@ -2935,7 +3074,8 @@ local function snapshotOnePlayer(p, ghostHint)
 		local ok, trinket = pcall(function() return p:GetTrinket(slot) end)
 		trinket = tonumber(trinket)
 		if ok and trinket and trinket > 0 then
-			part.finalTrinkets[#part.finalTrinkets + 1] = trinket
+			-- 金色饰品带 0x8000 标记，统一存基础 id（图标/名字/比对都按基础 id）
+			part.finalTrinkets[#part.finalTrinkets + 1] = trinketBaseId(trinket)
 		end
 	end
 	for slot = 0, 2 do
@@ -3007,7 +3147,7 @@ local function snapshotOnePlayer(p, ghostHint)
 		return p:GetEffects():HasCollectibleEffect(313)   -- 神圣屏障
 	end)
 	if okM and hasM and not ghost then part.shields[#part.shields + 1] = "mantle" end
-	local okT, hasT = pcall(function() return p:HasTrinket(121) end)  -- 木十字架
+	local okT, hasT = pcall(function() return playerHasTrinket(p, 121) end)  -- 木十字架（金色版也算）
 	if okT and hasT then part.shields[#part.shields + 1] = "cross" end
 	if (ptype == 10 or ptype == 31) and #part.shields == 0 then
 		part.shields[#part.shields + 1] = "mantle"
@@ -3337,6 +3477,12 @@ finalizeRun = function(result)
 	end
 	run.streak = state.streak
 
+	if won and run.pendingBoss then
+		-- 祸兽这种「打死瞬间直接通关」的 Boss：房间来不及变 clear，通关结算时补记
+		local okR, roomNow = pcall(function() return Game():GetRoom() end)
+		flushBossPending(run.pendingBoss, okR and roomNow or nil)
+	end
+
 	-- 内部字段不进存档
 	run.lastHit = nil
 	run.pendingBoss = nil
@@ -3473,12 +3619,14 @@ writeViewerData = function()
 			local st = r.stats or {}
 			local bosses = {}
 			for _, b in ipairs(r.bosses or {}) do
-				local name, clock, kind, sec = tostring(b):match("^(.-)@([%d:]+)@(%-?%d+)@(%-?%d+)$")
+				-- 名字@用时@实体类型@秒[@bossID]
+				local name, clock, kind, sec, bid = tostring(b):match("^(.-)@([%d:]+)@(%-?%d+)@(%-?%d+)@?(%-?%d*)$")
 				if name then
 					bosses[#bosses + 1] = { name = name, time = clock,
-						type = tonumber(kind) or 0, sec = tonumber(sec) or 0 }
+						type = tonumber(kind) or 0, sec = tonumber(sec) or 0,
+						bid = tonumber(bid) or 0 }
 				else
-					bosses[#bosses + 1] = { name = tostring(b), time = "", type = 0, sec = 0 }
+					bosses[#bosses + 1] = { name = tostring(b), time = "", type = 0, sec = 0, bid = 0 }
 				end
 			end
 			list[#list + 1] = {
@@ -3884,10 +4032,15 @@ local function panelDur(sec)
 end
 
 local function panelBossParts(b)
-	local name, rest = tostring(b):match("^([^@]*)@(.*)$")
-	if not name then return tostring(b), 0 end
-	local sec = tonumber(rest:match("@(%d+)$")) or tonumber(rest:match("^(%d+)$")) or 0
-	return name, sec
+	-- 名字@用时@实体类型@秒[@bossID]
+	local name, _, _, sec = tostring(b):match("^([^@]*)@([%d:]+)@(%-?%d+)@(%-?%d+)")
+	if name then
+		return name, tonumber(sec) or 0
+	end
+	local n2, rest = tostring(b):match("^([^@]*)@(.*)$")
+	if not n2 then return tostring(b), 0 end
+	local s2 = tonumber(tostring(b):match("@(%d+)$")) or 0
+	return n2, s2
 end
 
 local function panelResultColor(res)
@@ -4845,8 +4998,10 @@ local function fixRecordNames()
 			end
 		end
 		for _, t in ipairs(r.trinkets or {}) do
-			if type(t.name) == "string" and t.name:sub(1, 1) == "#" then
-				t.name = trinketName(t.id)
+			if t.golden or (type(t.name) == "string" and t.name:sub(1, 1) == "#") then
+				-- 旧记录金色饰品已还原基础 id 但名字还是 #KEY / 缺「（金色）」后缀
+				t.name = trinketName(t.golden and (t.id + TRINKET_GOLDEN_FLAG) or t.id)
+				t.golden = nil
 				changed = true
 			end
 		end
