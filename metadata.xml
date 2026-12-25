@@ -4,7 +4,7 @@
     <directory>runarchive</directory>
     <id>3857195431</id>
     <description>对局档案 —— 记录每一局的角色、面板、道具与连胜。</description>
-    <version>1.0.47</version>
+    <version>1.0.48</version>
     <visibility>Public</visibility>
     <tag id="Lua"/>
     <tag id="Tweaks"/>

@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.47"
+local MOD_VERSION = "1.0.48"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -248,7 +248,10 @@ local finalizeRun       -- forward declaration: POST_GAME_STARTED (中断) uses 
 local captureSnapshot   -- forward declaration: POST_UPDATE / PRE_GAME_EXIT use it before its body
 local pendingPickups    -- forward declaration: beginRun clears pending pickup queue (holds player refs)
 local panel             -- forward declaration: finalizeRun subtracts time spent in the F7 panel
+local run = nil         -- forward declaration: current run being recorded（正式赋值见 beginRun 附近）
 local checkReroll       -- forward declaration: POST_UPDATE calls it after each snapshot
+local persistActiveRun  -- forward declaration: 局中持久化（防崩溃/强退后「继续游戏」丢前半局）
+local restoreActiveRun  -- forward declaration: POST_GAME_STARTED(继续) 时恢复局中状态
 local rerollPendingFrames = 0   -- MC_USE_ITEM 用了 D4 / D100 / D Infinity 之后的窗口（帧）
 
 -- 名字要进 TSV：制表符/换行/分隔符会把行结构撑坏，统一压平
@@ -600,6 +603,147 @@ local function deserialize(data)
 	end
 end
 
+-- ==================== 局中活动存档（.active_run） ====================
+-- 为什么需要：游戏崩溃 / 进程被强杀 / 直接关窗口时不会有 POST_GAME_END，
+-- 重新打开点「继续游戏」时 POST_GAME_STARTED(isContinued=true) 触发，但内存里的 run 已经没了。
+-- 旧逻辑会当成新局从当前楼层重新开始记：前面的楼层路线、Boss、重掷历史全丢，时长也从「继续」那刻算起。
+-- 现在每局进行中把 run（含路线/道具/Boss/重掷/已用时长）写到 records/.active_run，
+-- 继续游戏时读回来接着记；正常结算或判定为「中断」后删掉这个文件。
+local ACTIVE_FILE = RECORD_DIR .. ".active_run"
+local ACTIVE_TAG = "RA_ACTIVE"
+local activeDirty = false
+local activeLastWriteMs = -100000
+
+local function activeView()
+	if not run then return nil end
+	local view = {}
+	for k, v in pairs(run) do view[k] = v end
+	-- 把最近一次快照里的最终持有/面板数据也带上，恢复后即使用「中断」结算也有内容
+	local snap = run.snap
+	if snap then
+		view.finalTrinkets = snap.finalTrinkets
+		view.finalActives = snap.finalActives
+		view.finalItems = snap.finalItems
+		view.stats = snap.stats
+		view.altName = snap.altName or run.altName
+		view.altStats = snap.altStats or run.altStats
+		view.active = snap.active or 0
+		view.baby = snap.baby or 0
+		view.heartsTotal = snap.heartsTotal or 0
+		view.forms = snap.forms or {}
+		view.shields = snap.shields or {}
+		view.stage = snap.stage or run.stage
+	end
+	return view
+end
+
+persistActiveRun = function()
+	if not run or not hasIo() then return end
+	local pms = tonumber(run.pausedMs) or 0
+	if panel and panel.open and panel.openedMs then
+		pms = pms + math.max(0, nowMs() - panel.openedMs)
+	end
+	local activeMs = math.max(0, nowMs() - (run.startMs or nowMs()) - pms)
+	local view = activeView()
+	-- 复用 runs.tsv 的序列化器：只临时塞入这一局
+	local savedRuns = state.runs
+	state.runs = { view }
+	local ok, blob = pcall(serialize)
+	state.runs = savedRuns
+	if not ok or type(blob) ~= "string" then return end
+	pcall(function()
+		local f = io.open(ACTIVE_FILE, "w")
+		if f then
+			f:write(ACTIVE_TAG .. "\tv1\t" .. string.format("%d", math.floor(activeMs))
+				.. "\t" .. string.format("%d", math.floor(pms)) .. "\n")
+			f:write(blob)
+			f:close()
+		end
+	end)
+	activeDirty = false
+	activeLastWriteMs = nowMs()
+end
+
+local function clearActiveRun()
+	if hasIo() then
+		pcall(function() os.remove(ACTIVE_FILE) end)
+	end
+end
+
+restoreActiveRun = function()
+	if run then return true end
+	if not hasIo() then return false end
+	local raw = nil
+	pcall(function()
+		local f = io.open(ACTIVE_FILE, "r")
+		if f then
+			raw = f:read("*a")
+			f:close()
+		end
+	end)
+	if not raw or raw == "" then return false end
+	local firstLine, rest = raw:match("^([^\r\n]*)\r?\n(.*)$")
+	if not firstLine or not rest then return false end
+	local hf = splitFields(firstLine)
+	if hf[1] ~= ACTIVE_TAG then return false end
+	local activeMs = tonumber(hf[3]) or 0
+	local pausedMs = tonumber(hf[4]) or 0
+	local savedRuns, savedEnabled, savedStreak = state.runs, state.enabled, state.streak
+	state.runs = {}
+	local ok = pcall(deserialize, rest)
+	local r = ok and state.runs[1] or nil
+	state.runs, state.enabled, state.streak = savedRuns, savedEnabled, savedStreak
+	if not ok then
+		Isaac.DebugString("[RunArchive] active run parse failed")
+	end
+	if not r then return false end
+	-- 种子对不上说明是别的存档留下的陈旧文件，不恢复
+	local curSeed = 0
+	pcall(function() curSeed = Game():GetSeeds():GetStartSeed() end)
+	if r.seed and r.seed ~= 0 and curSeed ~= 0 and r.seed ~= curSeed then
+		Isaac.DebugString("[RunArchive] active run seed mismatch, ignored")
+		return false
+	end
+	pendingPickups = {}
+	rerollPendingFrames = 0
+	local t = nowMs()
+	run = {
+		startMs = t - activeMs - pausedMs,
+		lastSeenMs = t,
+		pausedMs = pausedMs,
+		startChar = r.startChar or r.charId or 0,
+		time = r.time or "",
+		date = r.date or "",
+		seed = r.seed or 0,
+		seedStr = r.seedStr or "",
+		charId = r.charId or 0,
+		char = r.char or "",
+		mode = r.mode or "",
+		stage = r.stage or 0,
+		items = r.items or {},
+		trinkets = r.trinkets or {},
+		bosses = r.bosses or {},
+		rerollLog = r.rerollLog or {},
+		route = r.route or {},
+		forms = r.forms or {},
+		shields = r.shields or {},
+		altName = r.altName or "",
+		altStats = r.altStats,
+		active = r.active or 0,
+		baby = r.baby or 0,
+		heartsTotal = r.heartsTotal or 0,
+		finalTrinkets = r.finalTrinkets or {},
+		finalActives = r.finalActives or {},
+		finalItems = r.finalItems or {},
+		killer = r.killer or "",
+		_needFloor = false,
+		_floorDelay = nil,
+	}
+	Isaac.DebugString(string.format("[RunArchive] active run restored: route=%s items=%d rerolls=%d active=%ds",
+		table.concat(run.route or {}, ">"), #run.items, #run.rerollLog, math.floor(activeMs / 1000)))
+	return true
+end
+
 -- ModData（游戏存档 data/runarchive/save1.dat）里存一份镜像：
 -- 创意工坊更新会重下整个 mod 文件夹，records/runs.tsv 会被删掉；ModData 不受影响，
 -- 启动时 runs.tsv 不见了就从它恢复。首行的目录标记用来区分不同安装
@@ -749,7 +893,7 @@ end
 
 -- ==================== Run buffer ====================
 
-local run = nil          -- current run being recorded
+run = nil          -- current run being recorded（已在前文 forward 声明）
 local seq = 0            -- fallback timestamp counter
 
 local function stamp()
@@ -946,6 +1090,7 @@ local function beginRun()
 		_floorDelay = 10,
 	}
 	pushRoute()
+	persistActiveRun()   -- 立刻落盘：万一刚开局就崩溃/强退，继续游戏时也能接上
 end
 
 -- ==================== Recording ====================
@@ -1987,6 +2132,7 @@ local function addTrinket(id, owner)
 	end
 	run.trinkets = run.trinkets or {}
 	run.trinkets[#run.trinkets + 1] = { id = base, name = trinketName(id), owner = owner }
+	activeDirty = true
 end
 
 local GLITCHED_ID_MIN = 2147483648   -- 错误道具的乱码 id（如 4294967295）
@@ -2161,6 +2307,7 @@ local function addItem(id, owner)
 	end)
 	run.items[#run.items + 1] = { id = id, name = itemName(id), count = 1,
 		quality = quality, kind = kind, owner = owner }
+	activeDirty = true
 end
 
 -- Boss 中文名。键是 entities2.xml 的 name 属性（#TOKEN 形式的本地化键），
@@ -2404,6 +2551,7 @@ pushRoute = function()
 	run.route[#run.route + 1] = name
 	run._needFloor = false
 	run._floorDelay = 0
+	activeDirty = true
 end
 
 -- bossID -> entities2.xml 的 name（本地化 key）。Entity:GetBossID() 与 Room:GetBossID()
@@ -2621,6 +2769,7 @@ local function addBoss(label)
 		end
 	end
 	run.bosses[#run.bosses + 1] = label
+	activeDirty = true
 end
 
 -- 道具/饰品：碰撞不等于真的拿到（商店买不起、空台座都会触发碰撞）。
@@ -2880,6 +3029,11 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 		return
 	end
 	run.lastSeenMs = nowMs()
+	-- 局中活动存档：有改动后 1.5 秒内落盘，平时每 10 秒刷新一次已用时长
+	local tnow = nowMs()
+	if tnow - activeLastWriteMs >= (activeDirty and 1500 or 5000) then
+		persistActiveRun()
+	end
 	-- 每 15 帧（约 0.25 秒）存一份玩家快照，退出时靠它结算旧局
 	local frame = Isaac.GetFrameCount()
 	if not run.snap or frame - (run.snapFrame or 0) >= 15 then
@@ -2950,14 +3104,25 @@ mod:AddCallback(ModCallbacks.MC_POST_GAME_STARTED, function(_, isContinued)
 		run = nil
 		return
 	end
-	if isContinued == true and run then
-		-- 继续游戏会重新加载当前楼层（POST_NEW_LEVEL 可能已经给 run 打了 _needFloor），
-		-- 这是同一层接着打，不是新楼层
-		run._needFloor = nil
-		run._floorDelay = nil
-		return
+	if isContinued == true then
+		if run then
+			-- 继续游戏会重新加载当前楼层（POST_NEW_LEVEL 可能已经给 run 打了 _needFloor），
+			-- 这是同一层接着打，不是新楼层
+			run._needFloor = nil
+			run._floorDelay = nil
+			return
+		end
+		-- 上一段会话崩溃/强退过：从 .active_run 恢复这局的路线、道具、重掷、时长
+		if restoreActiveRun() then
+			run._needFloor = nil
+			run._floorDelay = nil
+			return
+		end
 	end
 	if run then
+		finalizeRun("中断")
+	elseif isContinued ~= true and restoreActiveRun() then
+		-- 崩溃后没有点「继续游戏」而是直接开了新局：把崩溃那局按「中断」结算
 		finalizeRun("中断")
 	end
 	beginRun()
@@ -3346,6 +3511,7 @@ local function recordReroll(snap)
 		entry[#entry + 1] = rerollEntryOf(id, snap.trinketOwners and snap.trinketOwners[id], true, golden)
 	end
 	run.rerollLog[#run.rerollLog + 1] = entry
+	activeDirty = true
 
 	-- 折叠：被重掷换掉的旧道具从「拿过的道具」里移除（历史看 rerollLog）
 	local kept = {}
@@ -3427,6 +3593,7 @@ finalizeRun = function(result)
 	local duration = math.floor(math.max(0, endMs - (run.startMs or endMs) - pausedMs) / 1000)
 	if duration < MIN_RUN_SECONDS then
 		Isaac.DebugString(string.format("[RunArchive] skip short run: %s %ds", tostring(result), duration))
+		clearActiveRun()
 		run = nil
 		return
 	end
@@ -3482,12 +3649,17 @@ finalizeRun = function(result)
 		run.baby = snap.baby
 		run.shields = snap.shields
 	else
-		run.finalTrinkets, run.finalActives, run.finalItems = {}, {}, {}
+		-- 没有快照（例如崩溃后从 .active_run 恢复、按「中断」结算）：
+		-- 保留活动存档里已经带上的最终持有/形态/属性，不要清空
+		run.finalTrinkets = run.finalTrinkets or {}
+		run.finalActives = run.finalActives or {}
+		run.finalItems = run.finalItems or {}
 		run.stage = run.stage or 0
-		run.stats = {}
-		run.altName = ""
-		run.altStats = nil
-		run.forms, run.shields = {}, {}
+		run.stats = run.stats or {}
+		run.altName = run.altName or ""
+		run.altStats = run.altStats
+		run.forms = run.forms or {}
+		run.shields = run.shields or {}
 		run.heartsTotal = run.heartsTotal or 0
 		run.active = run.active or 0
 		run.baby = run.baby or 0
@@ -3548,6 +3720,7 @@ finalizeRun = function(result)
 	-- forever, and export.ps1 reads the save file anyway.
 	saveState()
 	writeViewerData()
+	clearActiveRun()
 	run = nil
 end
 
@@ -3561,6 +3734,7 @@ mod:AddCallback(ModCallbacks.MC_PRE_GAME_EXIT, function()
 		run.exitFrame = Isaac.GetFrameCount()
 		local snap = captureSnapshot(Isaac.GetPlayer(0))
 		if snap then run.snap = snap end
+		persistActiveRun()
 	end
 end)
 
