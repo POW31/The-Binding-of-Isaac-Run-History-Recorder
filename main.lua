@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.48"
+local MOD_VERSION = "1.0.49"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2224,6 +2224,54 @@ local function getValidCollectibleIds()
 	return list
 end
 
+-- 饰品 id 枚举（用于扫「吞下的饰品」：不在饰品格里但 GetTrinketMultiplier > 0）
+local VANILLA_LAST_TRINKET = 189
+local validTrinketIds = nil
+
+local function getValidTrinketIds()
+	if validTrinketIds then
+		return validTrinketIds
+	end
+	local list = {}
+	local okIc, ic = pcall(function() return Isaac.GetItemConfig() end)
+	if not okIc or not ic or not ic.GetTrinket then
+		return list
+	end
+	local function exists(id)
+		local ok, cfg = pcall(function() return ic:GetTrinket(id) end)
+		return ok and cfg ~= nil
+	end
+	local last = VANILLA_LAST_TRINKET
+	if exists(last + 1) then
+		local span = 64
+		while span <= 1048576 do
+			if exists(last + span) then
+				last = last + span
+				span = span * 2
+			else
+				break
+			end
+		end
+		local lo, hi = last + 1, last + span - 1
+		while lo <= hi do
+			local mid = math.floor((lo + hi) / 2)
+			if exists(mid) then
+				last = mid
+				lo = mid + 1
+			else
+				hi = mid - 1
+			end
+		end
+	end
+	for id = 1, last do
+		if exists(id) then
+			list[#list + 1] = id
+		end
+	end
+	validTrinketIds = list
+	return list
+end
+
 -- 当前玩家类型（拿不到就当 0）
 local function currentPlayerType()
 	local ok, t = pcall(function()
@@ -3255,7 +3303,7 @@ local function addUniqueAll(list, src)
 	end
 end
 
-local function snapshotOnePlayer(p, ghostHint)
+local function snapshotOnePlayer(p, ghostHint, includeSmelted)
 	if not p then
 		return nil
 	end
@@ -3276,6 +3324,17 @@ local function snapshotOnePlayer(p, ghostHint)
 			if golden then
 				part.trinketGolden = part.trinketGolden or {}
 				part.trinketGolden[base] = true
+			end
+		end
+	end
+	-- 吞下的饰品（Gulp! 药丸 / 冶炼器）：已不在饰品格里，但效果仍在身上，照样算最终持有。
+	-- GetTrinketMultiplier 对「格子里持有的 + 已吞下的」都返回 > 0（金色饰品通常为 2）。
+	local okMult, hasMult = pcall(function() return p.GetTrinketMultiplier ~= nil end)
+	if includeSmelted and okMult and hasMult then
+		for _, tid in ipairs(getValidTrinketIds()) do
+			local okQ, mult = pcall(function() return p:GetTrinketMultiplier(tid) end)
+			if okQ and (tonumber(mult) or 0) > 0 then
+				addUnique(part.finalTrinkets, tid)
 			end
 		end
 	end
@@ -3356,11 +3415,11 @@ local function snapshotOnePlayer(p, ghostHint)
 	return part
 end
 
-captureSnapshot = function(player, ghostHint)
+captureSnapshot = function(player, ghostHint, includeSmelted)
 	if not player then
 		return nil
 	end
-	local main = snapshotOnePlayer(player, ghostHint)
+	local main = snapshotOnePlayer(player, ghostHint, includeSmelted)
 	if not main then
 		return nil
 	end
@@ -3609,7 +3668,7 @@ finalizeRun = function(result)
 	if result ~= "中断" then
 		-- 死在幽灵形态里时，死亡后血量已清零认不出来，沿用死亡前快照的 ghostForm
 		local ghostHint = (result == "失败" and run.snap and run.snap.ghostForm == true)
-		snap = captureSnapshot(player, ghostHint)
+		snap = captureSnapshot(player, ghostHint, true)
 	end
 	snap = snap or run.snap
 	if snap then
@@ -3732,7 +3791,7 @@ end
 mod:AddCallback(ModCallbacks.MC_PRE_GAME_EXIT, function()
 	if run then
 		run.exitFrame = Isaac.GetFrameCount()
-		local snap = captureSnapshot(Isaac.GetPlayer(0))
+		local snap = captureSnapshot(Isaac.GetPlayer(0), nil, true)
 		if snap then run.snap = snap end
 		persistActiveRun()
 	end
