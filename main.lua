@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.46"
+local MOD_VERSION = "1.0.47"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -2279,6 +2279,13 @@ local BOSS_NAMES = {
 	["#PRIDE"] = "傲慢",
 	["#SLOTH"] = "懒惰",
 	["#WRATH"] = "暴怒",
+	["#SUPER_ENVY"] = "超级嫉妒",
+	["#SUPER_GLUTTONY"] = "超级暴食",
+	["#SUPER_GREED"] = "超级贪婪",
+	["#SUPER_LUST"] = "超级色欲",
+	["#SUPER_PRIDE"] = "超级傲慢",
+	["#SUPER_SLOTH"] = "超级懒惰",
+	["#SUPER_WRATH"] = "超级暴怒",
 }
 
 
@@ -2540,6 +2547,26 @@ end
 -- bossID 优先（表里是手写中文名），查不到再问引擎要游戏内译名
 local bossLabelCache = {}
 
+-- 没有 bossID 的小 Boss（entities2.xml 里 boss="1" 但 bossID 为空）：按实体类型 / 变体映射到 token。
+-- 只认这些确实会当 Boss 打的（七大罪 + 乌列 / 加百列）；其它 boss="1" 但没有 bossID 的
+-- （堕化雅各的暗黑以扫 866、母亲的暗影 867、调试假人 964、门 / 洞 / 特效 294/411/1000.x 等）
+-- 不是普通 Boss，不能拿去记，否则会冒出「Boss0」。
+local BOSS_TYPE_TOKENS = {
+	[46] = "#SLOTH", [47] = "#LUST", [48] = "#WRATH", [49] = "#GLUTTONY",
+	[50] = "#GREED", [51] = "#ENVY", [52] = "#PRIDE",
+	[271] = "#URIEL", [272] = "#GABRIEL",
+}
+local BOSS_TYPE_VARIANT_TOKENS = {
+	["46.1"] = "#SUPER_SLOTH", ["47.1"] = "#SUPER_LUST", ["48.1"] = "#SUPER_WRATH",
+	["49.1"] = "#SUPER_GLUTTONY", ["50.1"] = "#SUPER_GREED", ["51.1"] = "#SUPER_ENVY",
+	["52.1"] = "#SUPER_PRIDE",
+}
+
+local function bossTypeToken(kind, variant)
+	local k = tostring(tonumber(kind) or 0) .. "." .. tostring(tonumber(variant) or 0)
+	return BOSS_TYPE_VARIANT_TOKENS[k] or BOSS_TYPE_TOKENS[tonumber(kind) or 0]
+end
+
 local function bossLabelById(bid, kind, variant)
 	bid = tonumber(bid) or 0
 	local key = bid .. ":" .. tostring(kind or 0) .. ":" .. tostring(variant or 0)
@@ -2547,6 +2574,9 @@ local function bossLabelById(bid, kind, variant)
 		return bossLabelCache[key]
 	end
 	local token = BOSS_ID_TOKENS[bid]
+	if not token and bid <= 0 then
+		token = bossTypeToken(kind, variant)
+	end
 	local localized = entityConfigName(kind, variant)
 	local label
 	if token then
@@ -2718,14 +2748,18 @@ local BOSS_SKIP_TYPES = { [950] = true }   -- 教条（含 Dogma's TV / 天使�
 local BEAST_TYPE = 951                      -- 祸兽本体 variant 0；背景 / 超级四骑士 / 灵魂等变体不记
 local BOSS_SKIP_ROOMS = { [17] = true }     -- RoomType.ROOM_BOSSRUSH
 
-local function bossEntityRecordable(kind, variant)
+local function bossEntityRecordable(kind, variant, bid)
 	if BOSS_SKIP_TYPES[kind] then
 		return false
 	end
 	if kind == BEAST_TYPE and variant ~= 0 then
 		return false
 	end
-	return true
+	if bid and bid > 0 then
+		return true
+	end
+	-- bossID 为空（0）：只认白名单里的小 Boss（七大罪 / 乌列 / 加百列），其余 boss="1" 实体不记
+	return bossTypeToken(kind, variant) ~= nil
 end
 
 local function scanBosses(pending)
@@ -2742,12 +2776,12 @@ local function scanBosses(pending)
 		if isBoss then
 			local kind = tonumber(entity.Type) or 0
 			local variant = tonumber(entity.Variant) or 0
-			if bossEntityRecordable(kind, variant) then
-				local bid = 0
-				local okId, id = pcall(function() return entity:GetBossID() end)
-				if okId then
-					bid = tonumber(id) or 0
-				end
+			local bid = 0
+			local okId, id = pcall(function() return entity:GetBossID() end)
+			if okId then
+				bid = tonumber(id) or 0
+			end
+			if bossEntityRecordable(kind, variant, bid) then
 				local label = bossLabelById(bid, kind, variant)
 				if label then
 					pending.armed = true
@@ -5019,6 +5053,19 @@ local function fixRecordNames()
 			for _, it in ipairs(entry) do
 				if type(it.name) == "string" and it.name:sub(1, 1) == "#" then
 					it.name = (tonumber(it.kind) == 9) and trinketName(it.id) or itemName(it.id)
+					changed = true
+				end
+			end
+		end
+		-- 旧版没有给「无 bossID 的小 Boss」（七大罪等）查名字，记成了 Boss0 / Boss50：
+		-- 按实体类型重新取名（贪婪、超级贪婪…）
+		for i, b in ipairs(r.bosses or {}) do
+			local nm, rest = tostring(b):match("^([^@]*)@(.*)$")
+			if nm and nm:match("^Boss%d+$") then
+				local kind = tonumber(tostring(rest):match("^[%d:]+@(%d+)@"))
+				local newName = kind and bossLabelById(0, kind, 0)
+				if newName and newName ~= nm then
+					r.bosses[i] = newName .. "@" .. rest
 					changed = true
 				end
 			end

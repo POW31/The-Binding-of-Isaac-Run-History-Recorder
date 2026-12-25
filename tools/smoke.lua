@@ -1363,3 +1363,71 @@ if not tsvG:find("祸兽@00:35@951@35@100", 1, true) then
 	error("旧记录里的祸兽应保留：" .. tsvG)
 end
 print("旧记录读档清理 校验通过")
+
+print("== 无 bossID 的小 Boss：七大罪有中文名，暗黑以扫/假人不记 ==")
+for k in pairs(callbacks) do callbacks[k] = nil end
+dofile(MOD_PATH)
+COLLECTIBLE_OWNED = {}
+PLAYER._owned = nil; PLAYER._trinkets = nil; PLAYER._actives = nil; PLAYER._twin = nil
+TRINKET_SLOTS = {}; ACTIVE_SLOTS = {}
+HEARTS_RED, SOUL_HALF, IS_DEAD = 6, 0, false
+PLAYER._type = 7; CHALLENGE = 0
+ROOM.kind, ROOM.backdrop, ROOM.clear = 1, 1, true
+ROOM.bossId, ROOM.bossId2 = 0, 0
+ROOM_INDEX = 40
+ENTITIES = {}
+fire("MC_POST_GAME_STARTED", false)
+frames(20)
+-- 贪婪（实体 50，boss="1" 但 bossID 0）：应记成 贪婪 而不是 Boss0
+ROOM.kind, ROOM.clear = 1, false
+ROOM_INDEX = 41
+ENTITIES = {
+	{ IsBoss = function() return true end, GetBossID = function() return 0 end, Type = 50, Variant = 0 },
+}
+frames(30)
+ROOM.clear = true
+ENTITIES = {}
+frames(20)
+-- 超级贪婪（50.1）
+ROOM.kind, ROOM.clear = 1, false
+ROOM_INDEX = 42
+ENTITIES = {
+	{ IsBoss = function() return true end, GetBossID = function() return 0 end, Type = 50, Variant = 1 },
+}
+frames(30)
+ROOM.clear = true
+ENTITIES = {}
+frames(20)
+-- 暗黑以扫（866）/ 调试假人（964）：boss="1" 无 bossID 但不是 Boss，不该记
+ROOM.kind, ROOM.clear = 1, false
+ROOM_INDEX = 43
+ENTITIES = {
+	{ IsBoss = function() return true end, GetBossID = function() return 0 end, Type = 866, Variant = 0 },
+	{ IsBoss = function() return true end, GetBossID = function() return 0 end, Type = 964, Variant = 0 },
+}
+frames(30)
+ROOM.clear = true
+ENTITIES = {}
+ROOM_INDEX = 44
+frames(700)
+fire("MC_POST_GAME_END", true)
+local sr = newestRow(CAPTURED)
+local sb = tostring(sr[21] or "")
+if sb:find("Boss0", 1, true) then error("不应再出现 Boss0：" .. sb) end
+if not sb:find("贪婪@", 1, true) then error("应记录 贪婪：" .. sb) end
+if not sb:find("超级贪婪@", 1, true) then error("应记录 超级贪婪：" .. sb) end
+if sb:find("暗黑以扫", 1, true) then error("暗黑以扫不该被记成 Boss：" .. sb) end
+if sb:find("Dummy", 1, true) then error("调试假人不该被记成 Boss：" .. sb) end
+-- 贪婪没有 bossID → 第 5 段 bid 为 0，查看器退回 boss_50
+if not sb:find("贪婪@%d%d:%d%d@50@%d+", 1) then error("贪婪记录应带实体类型 50：" .. sb) end
+print("小 Boss 命名与过滤 校验通过")
+
+print("== 旧记录 Boss0 读档改名 ==")
+FILES = {}
+MODDATA_STORE = tagLine3 .. "RA1\t1\t1\n" .. mkRowWith("", "", "Boss0@00:02@50@2") .. "\n"
+for k in pairs(callbacks) do callbacks[k] = nil end
+dofile(MOD_PATH)
+local tsvN = table.concat(FILES["mods/RunArchive/records/runs.tsv"] or {}, "")
+if not tsvN:find("贪婪@00:02@50@2", 1, true) then error("旧记录的 Boss0 应改名为 贪婪：" .. tsvN) end
+if tsvN:find("Boss0", 1, true) then error("不应残留 Boss0：" .. tsvN) end
+print("旧记录 Boss0 改名 校验通过")
