@@ -11,7 +11,7 @@
 -- 数据表（道具/饰品/Boss 中文名、楼层名）就近放在使用它们的逻辑旁边。
 
 local mod = RegisterMod("RunArchive", 1)
-local MOD_VERSION = "1.0.49"
+local MOD_VERSION = "1.0.50"
 -- 启动时打一行版本：排查时先确认日志里跑的是不是最新代码
 Isaac.DebugString("[RunArchive] v" .. MOD_VERSION .. " loaded")
 
@@ -609,10 +609,7 @@ end
 -- 旧逻辑会当成新局从当前楼层重新开始记：前面的楼层路线、Boss、重掷历史全丢，时长也从「继续」那刻算起。
 -- 现在每局进行中把 run（含路线/道具/Boss/重掷/已用时长）写到 records/.active_run，
 -- 继续游戏时读回来接着记；正常结算或判定为「中断」后删掉这个文件。
-local ACTIVE_FILE = RECORD_DIR .. ".active_run"
-local ACTIVE_TAG = "RA_ACTIVE"
-local activeDirty = false
-local activeLastWriteMs = -100000
+local activeRun = { file = RECORD_DIR .. ".active_run", tag = "RA_ACTIVE", dirty = false, lastWriteMs = -100000 }
 
 local function activeView()
 	if not run then return nil end
@@ -652,21 +649,21 @@ persistActiveRun = function()
 	state.runs = savedRuns
 	if not ok or type(blob) ~= "string" then return end
 	pcall(function()
-		local f = io.open(ACTIVE_FILE, "w")
+		local f = io.open(activeRun.file, "w")
 		if f then
-			f:write(ACTIVE_TAG .. "\tv1\t" .. string.format("%d", math.floor(activeMs))
+			f:write(activeRun.tag .. "\tv1\t" .. string.format("%d", math.floor(activeMs))
 				.. "\t" .. string.format("%d", math.floor(pms)) .. "\n")
 			f:write(blob)
 			f:close()
 		end
 	end)
-	activeDirty = false
-	activeLastWriteMs = nowMs()
+	activeRun.dirty = false
+	activeRun.lastWriteMs = nowMs()
 end
 
 local function clearActiveRun()
 	if hasIo() then
-		pcall(function() os.remove(ACTIVE_FILE) end)
+		pcall(function() os.remove(activeRun.file) end)
 	end
 end
 
@@ -675,7 +672,7 @@ restoreActiveRun = function()
 	if not hasIo() then return false end
 	local raw = nil
 	pcall(function()
-		local f = io.open(ACTIVE_FILE, "r")
+		local f = io.open(activeRun.file, "r")
 		if f then
 			raw = f:read("*a")
 			f:close()
@@ -685,7 +682,7 @@ restoreActiveRun = function()
 	local firstLine, rest = raw:match("^([^\r\n]*)\r?\n(.*)$")
 	if not firstLine or not rest then return false end
 	local hf = splitFields(firstLine)
-	if hf[1] ~= ACTIVE_TAG then return false end
+	if hf[1] ~= activeRun.tag then return false end
 	local activeMs = tonumber(hf[3]) or 0
 	local pausedMs = tonumber(hf[4]) or 0
 	local savedRuns, savedEnabled, savedStreak = state.runs, state.enabled, state.streak
@@ -2132,7 +2129,7 @@ local function addTrinket(id, owner)
 	end
 	run.trinkets = run.trinkets or {}
 	run.trinkets[#run.trinkets + 1] = { id = base, name = trinketName(id), owner = owner }
-	activeDirty = true
+	activeRun.dirty = true
 end
 
 local GLITCHED_ID_MIN = 2147483648   -- 错误道具的乱码 id（如 4294967295）
@@ -2355,7 +2352,7 @@ local function addItem(id, owner)
 	end)
 	run.items[#run.items + 1] = { id = id, name = itemName(id), count = 1,
 		quality = quality, kind = kind, owner = owner }
-	activeDirty = true
+	activeRun.dirty = true
 end
 
 -- Boss 中文名。键是 entities2.xml 的 name 属性（#TOKEN 形式的本地化键），
@@ -2599,7 +2596,7 @@ pushRoute = function()
 	run.route[#run.route + 1] = name
 	run._needFloor = false
 	run._floorDelay = 0
-	activeDirty = true
+	activeRun.dirty = true
 end
 
 -- bossID -> entities2.xml 的 name（本地化 key）。Entity:GetBossID() 与 Room:GetBossID()
@@ -2817,7 +2814,7 @@ local function addBoss(label)
 		end
 	end
 	run.bosses[#run.bosses + 1] = label
-	activeDirty = true
+	activeRun.dirty = true
 end
 
 -- 道具/饰品：碰撞不等于真的拿到（商店买不起、空台座都会触发碰撞）。
@@ -2945,12 +2942,62 @@ local BOSS_SKIP_TYPES = { [950] = true }   -- 教条（含 Dogma's TV / 天使�
 local BEAST_TYPE = 951                      -- 祸兽本体 variant 0；背景 / 超级四骑士 / 灵魂等变体不记
 local BOSS_SKIP_ROOMS = { [17] = true }     -- RoomType.ROOM_BOSSRUSH
 
-local function bossEntityRecordable(kind, variant, bid)
+-- 特殊楼层只认「本层真正的 Boss」：
+--   · 暗室（背景 16）：羔羊 54 / 超级撒但 55 / 精神错乱 70
+--   · 玩具箱（背景 17，即宝箱层）：??? 40 / 精神错乱 70
+--   · 虚空（stage 12）：只有精神错乱 70；其它房间刷出的各层 Boss 全是杂兵，不算
+--   · 家（stage 13）：只有祸兽（按实体 951 单独放行），其余一律不算
+-- 这些层的普通房 / 红房间里会成批出现带血条的小 Boss（暗室、虚空、宝箱层尤其多），全都不进 Boss 列表。
+local specialBoss = {
+	ids = {
+		void = { [70] = true },
+		darkroom = { [54] = true, [55] = true, [70] = true },
+		chest = { [40] = true, [70] = true },
+		home = {},
+	},
+}
+function specialBoss.special()
+	local level = nil
+	pcall(function() level = Game():GetLevel() end)
+	local stage = 0
+	if level then
+		local okAbs, abs = pcall(function() return level:GetAbsoluteStage() end)
+		if okAbs and type(abs) == "number" and abs >= 1 then stage = abs else stage = level:GetStage() end
+	end
+	stage = tonumber(stage) or 0
+	if stage == 12 then return "void" end
+	if stage == 13 then return "home" end
+	local bd = nil
+	pcall(function()
+		local room = Game():GetRoom()
+		if room then
+			local kind = room:GetType()
+			if kind == RoomType.ROOM_DEFAULT or kind == RoomType.ROOM_BOSS then
+				bd = room:GetBackdropType()
+			end
+		end
+	end)
+	if bd == 16 then return "darkroom" end
+	if bd == 17 then return "chest" end
+	return nil
+end
+
+local function bossEntityRecordable(kind, variant, bid, rtype, special)
 	if BOSS_SKIP_TYPES[kind] then
 		return false
 	end
-	if kind == BEAST_TYPE and variant ~= 0 then
+	if kind == BEAST_TYPE then
+		return variant == 0
+	end
+	-- 非 Boss 房（普通房 / 挑战房 / 红房间等）里带血条的 Boss 一律不记；
+	-- 回溯线的祸兽（上面已放行）是唯一例外
+	if rtype ~= nil and rtype ~= RoomType.ROOM_BOSS then
 		return false
+	end
+	if special then
+		-- 特殊楼层：只认该层真正的 Boss，别的带血条实体全部过滤
+		local allow = specialBoss.ids[special]
+		return (bid and bid > 0 and allow and allow[bid] == true) or false
 	end
 	if bid and bid > 0 then
 		return true
@@ -2959,9 +3006,11 @@ local function bossEntityRecordable(kind, variant, bid)
 	return bossTypeToken(kind, variant) ~= nil
 end
 
-local function scanBosses(pending)
+local function scanBosses(pending, rtype)
 	pending.seen = pending.seen or {}
 	pending.byId = pending.byId or {}
+	local special = specialBoss.special()
+	pending.specialFloor = special
 	local found = pending.seen
 	local okList, entities = pcall(Isaac.GetRoomEntities)
 	if not okList or type(entities) ~= "table" then
@@ -2978,7 +3027,7 @@ local function scanBosses(pending)
 			if okId then
 				bid = tonumber(id) or 0
 			end
-			if bossEntityRecordable(kind, variant, bid) then
+			if bossEntityRecordable(kind, variant, bid, rtype, special) then
 				local label = bossLabelById(bid, kind, variant)
 				if label then
 					pending.armed = true
@@ -3015,12 +3064,17 @@ local function flushBossPending(pending, room)
 		if okB and b and b > 0 and b ~= a then ids[#ids + 1] = b end
 	end
 	local names = {}
+	local allowSet = pending.specialFloor and specialBoss.ids[pending.specialFloor] or nil
 	for _, bid in ipairs(ids) do
-		local label = (pending.byId and pending.byId[bid]) or bossLabelById(bid, 0, 0)
-		if label and label ~= "" then
-			local dup = false
-			for _, n in ipairs(names) do if n == label then dup = true; break end end
-			if not dup then names[#names + 1] = label end
+		if allowSet and not allowSet[bid] then
+			-- 特殊楼层里非本层主 Boss 的房间 bossID 直接丢弃
+		else
+			local label = (pending.byId and pending.byId[bid]) or bossLabelById(bid, 0, 0)
+			if label and label ~= "" then
+				local dup = false
+				for _, n in ipairs(names) do if n == label then dup = true; break end end
+				if not dup then names[#names + 1] = label end
+			end
 		end
 	end
 	if #names == 0 then
@@ -3079,7 +3133,7 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 	run.lastSeenMs = nowMs()
 	-- 局中活动存档：有改动后 1.5 秒内落盘，平时每 10 秒刷新一次已用时长
 	local tnow = nowMs()
-	if tnow - activeLastWriteMs >= (activeDirty and 1500 or 5000) then
+	if tnow - activeRun.lastWriteMs >= (activeRun.dirty and 1500 or 5000) then
 		persistActiveRun()
 	end
 	-- 每 15 帧（约 0.25 秒）存一份玩家快照，退出时靠它结算旧局
@@ -3110,11 +3164,11 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
 		pending = nil
 	end
 	if not pending then
-		pending = { names = {}, seen = {}, kind = nil, armed = false, enteredMs = nowMs(), roomId = roomId }
+		pending = { names = {}, seen = {}, kind = nil, armed = false, enteredMs = nowMs(), roomId = roomId, rtype = rtype }
 		run.pendingBoss = pending
 	end
 
-	scanBosses(pending)
+	scanBosses(pending, rtype)
 
 	if not room:IsClear() then
 		-- 兜底：个别 mod Boss 没在 entities2.xml 里标 boss="1"（IsBoss() 为 false）。
@@ -3570,7 +3624,7 @@ local function recordReroll(snap)
 		entry[#entry + 1] = rerollEntryOf(id, snap.trinketOwners and snap.trinketOwners[id], true, golden)
 	end
 	run.rerollLog[#run.rerollLog + 1] = entry
-	activeDirty = true
+	activeRun.dirty = true
 
 	-- 折叠：被重掷换掉的旧道具从「拿过的道具」里移除（历史看 rerollLog）
 	local kept = {}
